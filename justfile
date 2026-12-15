@@ -1,7 +1,7 @@
 # Name of the application's binary.
 name := 'cosmic-ext-mail'
 # The unique ID of the application.
-appid := 'dev.edfloreshz.Mail'
+appid := 'com.kirkdiamond.Mail'
 
 # Path to root file system, which defaults to `/`.
 rootdir := ''
@@ -141,7 +141,7 @@ appimage:
     set -euo pipefail
     export ARCH=x86_64
     APPIMAGE=Mail-x86_64.AppImage
-    repository="${GITHUB_REPOSITORY:-cosmic-utils/cosmic-ext-mail}"
+    repository="${GITHUB_REPOSITORY:-KirkDiamond/cosmic-ext-mail}"
 
     if [[ "$(uname -sm)" != "Linux x86_64" ]]; then
         echo "AppImage packaging requires Linux x86_64." >&2

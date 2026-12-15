@@ -2,11 +2,11 @@
 Name=Mail
 Comment=A mail client for the COSMIC desktop
 Type=Application
-Icon=dev.edfloreshz.Mail
+Icon=com.kirkdiamond.Mail
 Exec=cosmic-ext-mail %F
 Terminal=false
 StartupNotify=true
-StartupWMClass=dev.edfloreshz.Mail
+StartupWMClass=com.kirkdiamond.Mail
 Categories=Network;Email;
 Keywords=COSMIC
 MimeType=

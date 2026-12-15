@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use super::{Account, Error, Password, connection::Authentication};
 
-const APP_ID: &str = "dev.edfloreshz.Mail";
+use crate::config::APP_ID;
 static MANAGER: OnceCell<Accounts> = OnceCell::const_new();
 
 pub(super) async fn manager() -> Result<&'static Accounts, Error> {

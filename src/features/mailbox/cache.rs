@@ -38,7 +38,7 @@ impl Cache {
             serde_json::to_vec(&(&account.imap_host, account.imap_port, &account.username)).ok()?
         };
         Some(Self(
-            root.join("dev.edfloreshz.Mail")
+            root.join(crate::config::APP_ID)
                 .join("mail-v1")
                 .join(account.id.to_string())
                 .join(format!("{:x}", Sha256::digest(identity))),
