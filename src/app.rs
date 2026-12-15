@@ -165,8 +165,7 @@ impl cosmic::Application for AppModel {
             about: About::default()
                 .name(fl!("app-title"))
                 .comments(fl!("about-description"))
-                .author("Eduardo Flores")
-                .developers([("Eduardo Flores", "edfloreshz@gmail.com")])
+                .author("KirkDiamond")
                 .icon(widget::icon::from_svg_bytes(include_bytes!(
                     "../resources/icons/hicolor/scalable/apps/icon.svg"
                 )))
@@ -182,6 +181,10 @@ impl cosmic::Application for AppModel {
                     (
                         fl!("about-report-issue"),
                         concat!(env!("CARGO_PKG_REPOSITORY"), "/issues"),
+                    ),
+                    (
+                        fl!("about-developer", name = "KirkDiamond"),
+                        "https://github.com/KirkDiamond",
                     ),
                 ]),
             context_page: ContextPage::Settings,

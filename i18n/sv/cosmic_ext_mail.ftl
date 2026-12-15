@@ -5,6 +5,7 @@ about = Om
 about-description = Läs, organisera och skicka e-post på COSMIC-skrivbordet.
 about-releases = Släpp
 about-report-issue = Rapportera ett problem
+about-developer = { $name } på GitHub
 keyboard-shortcuts = Tangentbordsgenvägar 
 shortcut-close = Stäng
 shortcut-previous-message = Föregående meddelande

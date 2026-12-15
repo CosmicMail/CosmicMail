@@ -40,4 +40,4 @@ jobs:
           file_pattern: flatpak/cargo-sources.json
           commit_options: --only -- flatpak/cargo-sources.json
           commit_message: 'chore(flatpak): update cargo sources'
-          commit_author: Eduardo Flores <edfloreshz@gmail.com>
+          commit_author: github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>

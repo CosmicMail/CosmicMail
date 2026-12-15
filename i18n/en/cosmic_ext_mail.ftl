@@ -5,6 +5,7 @@ about = About
 about-description = Read, organize, and send email on the COSMIC desktop.
 about-releases = Releases
 about-report-issue = Report an issue
+about-developer = { $name } on GitHub
 keyboard-shortcuts = Keyboard shortcuts
 shortcut-close = Close
 shortcut-previous-message = Previous message
