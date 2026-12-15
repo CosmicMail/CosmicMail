@@ -5,8 +5,11 @@ use crate::fl;
 use chrono::{Local, TimeZone};
 use cosmic::{Element, widget};
 use serde::{Deserialize, Serialize};
+use std::sync::{Arc, PoisonError, RwLock};
 use uuid::Uuid;
 
+/// A mailbox shown in the sidebar: one of the standard folders, which are
+/// combined across all accounts, or a custom folder of a single account.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Folder {
     Inbox,
@@ -15,6 +18,58 @@ pub enum Folder {
     Archive,
     Junk,
     Trash,
+    Custom(CustomId),
+}
+
+/// A server folder that is not one of the standard folders.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct CustomFolder {
+    pub account: Uuid,
+    /// The server's folder name, used to select it.
+    pub path: String,
+    /// The folder's path for display, with " / " between levels.
+    pub label: String,
+}
+
+/// A handle to a [`CustomFolder`], so [`Folder`] stays `Copy` like the
+/// standard folders it is used alongside (in moves, shortcuts and syncs).
+/// The same account and path always intern to the same handle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct CustomId(u32);
+
+static CUSTOM_FOLDERS: RwLock<Vec<Arc<CustomFolder>>> = RwLock::new(Vec::new());
+
+impl CustomFolder {
+    pub fn intern(self) -> CustomId {
+        let mut folders = CUSTOM_FOLDERS
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        let index = match folders
+            .iter()
+            .position(|known| known.account == self.account && known.path == self.path)
+        {
+            Some(index) => {
+                if folders[index].label != self.label {
+                    folders[index] = Arc::new(self);
+                }
+                index
+            }
+            None => {
+                folders.push(Arc::new(self));
+                folders.len() - 1
+            }
+        };
+        CustomId(u32::try_from(index).expect("fewer than 2^32 folders"))
+    }
+}
+
+impl CustomId {
+    pub fn get(self) -> Arc<CustomFolder> {
+        CUSTOM_FOLDERS
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)[self.0 as usize]
+            .clone()
+    }
 }
 
 impl Folder {
@@ -35,6 +90,7 @@ impl Folder {
             Self::Archive => fl!("archive-folder"),
             Self::Junk => fl!("junk-folder"),
             Self::Trash => fl!("trash-folder"),
+            Self::Custom(id) => id.get().label.clone(),
         }
     }
 
@@ -46,6 +102,16 @@ impl Folder {
             Self::Archive => "mail-archive-symbolic",
             Self::Junk => "mail-mark-junk-symbolic",
             Self::Trash => "user-trash-symbolic",
+            Self::Custom(_) => "folder-symbolic",
+        }
+    }
+
+    /// Whether this folder holds mail of `account`: standard folders hold
+    /// every account's mail, a custom folder only its own account's.
+    pub fn includes(self, account: Uuid) -> bool {
+        match self {
+            Self::Custom(id) => id.get().account == account,
+            _ => true,
         }
     }
 }

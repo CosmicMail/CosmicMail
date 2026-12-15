@@ -11,7 +11,8 @@ mod threads;
 
 pub use actions::Change;
 pub use list::{ComposeAction, RowAction};
-pub use model::{Contact, Folder, Mail, MailId};
+pub use model::{Contact, CustomFolder, Folder, Mail, MailId};
+pub(crate) use remote::custom_folders;
 
 use cosmic::iced::{
     futures::{StreamExt, stream},
@@ -44,8 +45,12 @@ pub enum Message {
     Changed(Folder, MailId, Change, Result<(), remote::Error>),
 }
 
+/// Marks an account's heading above its custom folders in the sidebar.
+struct AccountHeading;
+
 pub struct Mailbox {
     nav: nav_bar::Model,
+    account_emails: std::collections::HashMap<uuid::Uuid, String>,
     folder: Folder,
     sort_order: SortOrder,
     selected: Option<usize>,
@@ -134,6 +139,7 @@ impl Mailbox {
 
         Self {
             nav,
+            account_emails: Default::default(),
             folder: Folder::Inbox,
             sort_order: SortOrder::default(),
             selected: None,
@@ -394,6 +400,85 @@ impl Mailbox {
         self.nav.activate(id);
         self.folder = folder;
         true
+    }
+
+    /// Replaces the custom folders in the sidebar, grouped under a heading
+    /// per account. Returns whether the open custom folder disappeared, in
+    /// which case the Inbox is selected and the caller should reload.
+    pub fn set_custom_folders(&mut self, folders: Vec<CustomFolder>) -> bool {
+        let stale: Vec<_> = self
+            .nav
+            .iter()
+            .filter(|&id| {
+                self.nav.data::<AccountHeading>(id).is_some()
+                    || matches!(self.nav.data::<Folder>(id), Some(Folder::Custom(_)))
+            })
+            .collect();
+        for id in stale {
+            self.nav.remove(id);
+        }
+
+        let mut accounts: Vec<uuid::Uuid> = Vec::new();
+        for folder in &folders {
+            if !accounts.contains(&folder.account) {
+                accounts.push(folder.account);
+            }
+        }
+        let mut open_still_exists = !matches!(self.folder, Folder::Custom(_));
+        for account in accounts {
+            let mut heading = None;
+            for folder in folders.iter().filter(|folder| folder.account == account) {
+                if heading.is_none() {
+                    let email = self
+                        .account_emails
+                        .get(&account)
+                        .cloned()
+                        .unwrap_or_default();
+                    heading = Some(
+                        self.nav
+                            .insert()
+                            .text(email)
+                            .divider_above(true)
+                            .data(AccountHeading)
+                            .id(),
+                    );
+                    if let Some(id) = heading {
+                        self.nav.enable(id, false);
+                    }
+                }
+                let depth = folder.label.matches(" / ").count();
+                let leaf = folder.label.rsplit(" / ").next().unwrap_or(&folder.label);
+                let entry = Folder::Custom(folder.clone().intern());
+                let id = self
+                    .nav
+                    .insert()
+                    .text(leaf.to_owned())
+                    .icon(widget::icon::from_name(entry.icon()))
+                    .indent(1 + depth as u16)
+                    .data(entry)
+                    .id();
+                if entry == self.folder {
+                    open_still_exists = true;
+                    self.nav.activate(id);
+                }
+            }
+        }
+        if open_still_exists {
+            return false;
+        }
+        self.folder = Folder::Inbox;
+        if let Some(inbox) = self.folder_id(Folder::Inbox) {
+            self.nav.activate(inbox);
+        }
+        true
+    }
+
+    /// Records each account's address, for the custom folder headings.
+    pub fn set_account_emails(&mut self, accounts: &[crate::features::accounts::Account]) {
+        self.account_emails = accounts
+            .iter()
+            .map(|account| (account.id, account.email.clone()))
+            .collect();
     }
 
     pub fn folder(&self) -> Folder {

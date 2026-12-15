@@ -86,14 +86,17 @@ where
     unreachable!("the final token attempt returns its result")
 }
 
-fn folder_name(folder: Folder) -> &'static str {
+/// Graph's well-known folder name. Custom folders are only discovered for
+/// IMAP accounts, so Graph has none.
+fn folder_name(folder: Folder) -> Option<&'static str> {
     match folder {
-        Folder::Inbox => "inbox",
-        Folder::Drafts => "drafts",
-        Folder::Sent => "sentitems",
-        Folder::Archive => "archive",
-        Folder::Junk => "junkemail",
-        Folder::Trash => "deleteditems",
+        Folder::Inbox => Some("inbox"),
+        Folder::Drafts => Some("drafts"),
+        Folder::Sent => Some("sentitems"),
+        Folder::Archive => Some("archive"),
+        Folder::Junk => Some("junkemail"),
+        Folder::Trash => Some("deleteditems"),
+        Folder::Custom(_) => None,
     }
 }
 
@@ -103,6 +106,9 @@ pub(super) async fn sync(
     downloads: mpsc::UnboundedSender<DownloadEvent>,
     stream_headers: bool,
 ) -> Result<Snapshot, Error> {
+    if folder_name(folder).is_none() {
+        return Ok(Snapshot::default());
+    }
     let account_id = account.id;
     let (snapshot, new_count) = with_client(account_id, move |client| {
         if downloads.is_closed() {
@@ -115,7 +121,7 @@ pub(super) async fn sync(
             .and_then(|cache| cache.sync_lock(folder).ok());
         let cache = cache.filter(|_| lock.is_some());
         let previous = cache.as_ref().and_then(|cache| cache.snapshot(folder));
-        let folder_name = folder_name(folder);
+        let folder_name = folder_name(folder).ok_or(GraphError::WrongFolder)?;
         let params = MsgraphMessagesListParams {
             top: Some(100),
             select: Some(concat!(
@@ -305,16 +311,16 @@ pub(super) async fn change(
         let cache = cache.filter(|_| lock.is_some());
         match change {
             Change::Move(destination) => {
-                client.message_move(&graph_id, folder_name(destination))?;
+                client.message_move(
+                    &graph_id,
+                    folder_name(destination).ok_or(GraphError::WrongFolder)?,
+                )?;
             }
             Change::DeletePermanently => {
                 if folder != Folder::Trash {
                     return Err(GraphError::WrongFolder);
                 }
-                let trash_id = client
-                    .mail_folder_get(folder_name(Folder::Trash))?
-                    .response
-                    .id;
+                let trash_id = client.mail_folder_get("deleteditems")?.response.id;
                 let current = client
                     .message_get(&graph_id, Some("parentFolderId"), None)?
                     .response;

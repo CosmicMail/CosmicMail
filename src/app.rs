@@ -89,6 +89,7 @@ pub enum Message {
     SetFetchSenderPhotos(bool),
     SenderPhoto(String, Option<cosmic::iced::widget::image::Handle>),
     SetMessageActions(usize),
+    CustomFolders(Vec<mailbox::CustomFolder>),
     SendAsInput(uuid::Uuid, String),
     SendAsSave(uuid::Uuid),
     ConfigUpdated(Config),
@@ -410,7 +411,7 @@ impl cosmic::Application for AppModel {
                 return if before == after {
                     Task::none()
                 } else {
-                    self.reload_mail()
+                    Task::batch([self.reload_mail(), self.discover_folders()])
                 };
             }
             Message::Search(message) => return self.update_search(message),
@@ -584,6 +585,15 @@ impl cosmic::Application for AppModel {
                 self.config_error = result.is_err();
                 if !self.config_error {
                     self.apply_config(config);
+                }
+            }
+            Message::CustomFolders(mut folders) => {
+                // Drop folders of accounts removed while they were listed.
+                let usable = self.accounts.usable_vec();
+                folders.retain(|folder| usable.iter().any(|a| a.id == folder.account));
+                self.mailbox.set_account_emails(&usable);
+                if self.mailbox.set_custom_folders(folders) {
+                    return self.reload_mail();
                 }
             }
             Message::SendAsInput(account, text) => {
@@ -1093,10 +1103,11 @@ impl AppModel {
                 return self.update(Message::Composer(composer::Message::OpenDraft(id)));
             }
             mailbox::Message::Refresh => {
-                return self
+                let refresh = self
                     .mailbox
                     .refresh(&self.accounts)
                     .map(|message| Message::List(message).into());
+                return Task::batch([refresh, self.discover_folders()]);
             }
             mailbox::Message::Sort(order) => {
                 let scroll = self.mailbox.set_sort_order(order);
@@ -1336,6 +1347,13 @@ impl AppModel {
         Task::perform(mailbox::remote::poll_inbox(accounts.to_vec()), |success| {
             Message::InboxChecked(success).into()
         })
+    }
+
+    fn discover_folders(&self) -> Task<Message> {
+        Task::perform(
+            mailbox::custom_folders(self.accounts.usable_vec()),
+            |folders| Message::CustomFolders(folders).into(),
+        )
     }
 
     fn reload_mail(&mut self) -> Task<Message> {
