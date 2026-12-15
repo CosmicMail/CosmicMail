@@ -207,10 +207,14 @@ impl cosmic::Application for AppModel {
         };
         let open = app.open_window();
         let load = app.reload_mail();
+        // Load the saved accounts themselves, not only which ones are
+        // enabled: without the list, startup showed no accounts until the
+        // manager next reported a change.
+        let discover = app.update(Message::Accounts(accounts::Message::Discover));
         let availability = Task::perform(accounts::enabled_ids(), |result| {
             Message::AccountsAvailability(result).into()
         });
-        (app, Task::batch([open, load, availability]))
+        (app, Task::batch([open, load, discover, availability]))
     }
 
     fn header_start(&self) -> Vec<Element<'_, Message>> {
@@ -377,6 +381,7 @@ impl cosmic::Application for AppModel {
                         | accounts::Message::RemovedOnline(Ok(()))
                         | accounts::Message::ToggleFinished(Ok(_))
                 );
+                let before = self.accounts.usable_ids();
                 let update = self
                     .accounts
                     .update(message)
@@ -386,8 +391,13 @@ impl cosmic::Application for AppModel {
                     self.set_show_context(true);
                     return update;
                 }
+                // Discovering the saved accounts can change which accounts
+                // are usable; load their mail and folders as soon as it does.
+                let changed = self.accounts.usable_ids() != before;
                 return if reload {
                     Task::batch([update, self.reload_mail()])
+                } else if changed {
+                    Task::batch([update, self.reload_mail(), self.discover_folders()])
                 } else {
                     update
                 };
