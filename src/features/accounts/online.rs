@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use super::{Account, Error, Password, connection::Authentication};
 
-const APP_ID: &str = "dev.edfloreshz.Mail";
+use crate::config::APP_ID;
 static MANAGER: OnceCell<Accounts> = OnceCell::const_new();
 
 pub(super) async fn manager() -> Result<&'static Accounts, Error> {
@@ -23,8 +23,8 @@ pub(super) async fn manager() -> Result<&'static Accounts, Error> {
                     Provider::Google,
                     Service::Mail,
                     ClientConfig {
-                        client_id: "905031069686-urv8dmmbk8vvqhi32i8j21458mln9311.apps.googleusercontent.com".into(),
-                        client_secret: Some(SecretString::new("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")),
+                        client_id: "271111334552-1648knnbm8kl96m1ac65qq7ftcr2ue5e.apps.googleusercontent.com".into(),
+                        client_secret: Some(SecretString::new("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")),
                         redirect_uri: None,
                     },
                 )
@@ -236,6 +236,9 @@ pub(super) async fn mail_access(id: Uuid, refresh: bool) -> Result<Authenticatio
         };
         manager.refresh(id, resource).await?;
     }
+    if let Some(access) = custom_password_access(manager, id).await? {
+        return Ok(access);
+    }
     let credentials = manager.mail_access(id).await?;
     Ok(match credentials {
         MailCredentials::OAuth {
@@ -251,4 +254,48 @@ pub(super) async fn mail_access(id: Uuid, refresh: bool) -> Result<Authenticatio
             Password(password.expose().to_owned()),
         ),
     })
+}
+
+/// Reads the password of a custom IMAP/SMTP account directly.
+///
+/// The accounts library stores it under `Resource::ImapSmtp` but its
+/// `mail_access` looks it up under `Resource::Primary`, so every custom
+/// account fails with "credentials are missing or stale". Remove this once
+/// the library reads from the resource it writes to.
+async fn custom_password_access(
+    manager: &Accounts,
+    id: Uuid,
+) -> Result<Option<Authentication>, Error> {
+    let Some(account) = manager.get(id).await else {
+        return Ok(None);
+    };
+    let Endpoint::ImapSmtp(settings) = &account.endpoint else {
+        return Ok(None);
+    };
+    if account.provider != Provider::CustomImapSmtp || !account.enabled {
+        return Ok(None);
+    }
+    let credential = manager.credential(id, Resource::ImapSmtp).await?;
+    if credential.token_type != "password" {
+        return Ok(None);
+    }
+    let password = credential
+        .secret
+        .as_deref()
+        .and_then(|bytes| std::str::from_utf8(bytes).ok())
+        .map(str::to_owned)
+        .ok_or(Error::Password)?;
+    Ok(Some(Authentication::ManagedPassword(
+        MailConnectionSettings {
+            transport: accounts::MailTransport::ImapSmtp,
+            imap_host: settings.imap_host.clone(),
+            imap_port: settings.imap_port,
+            imap_tls: settings.imap_tls,
+            smtp_host: settings.smtp_host.clone(),
+            smtp_port: settings.smtp_port,
+            smtp_starttls: settings.smtp_starttls,
+        },
+        account.username,
+        Password(password),
+    )))
 }

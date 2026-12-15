@@ -43,9 +43,23 @@ pub enum Error {
     OnlineAlreadyLinked,
 }
 
+/// Maps an error to a user-facing category, first writing the underlying
+/// cause to stderr: the UI shows only the category, so this is the only
+/// record of why a connection, login or command failed.
+pub(crate) fn logged<E: std::fmt::Display, K: std::fmt::Debug>(
+    kind: K,
+    context: impl std::fmt::Display,
+) -> impl FnOnce(E) -> K {
+    move |error| {
+        eprintln!("mail: {context}: {error} ({kind:?})");
+        kind
+    }
+}
+
 impl From<accounts::Error> for Error {
     fn from(error: accounts::Error) -> Self {
         use accounts::Error as Library;
+        eprintln!("mail: account service: {error}");
         match error {
             Library::StorageUnavailable(_) | Library::StorageCorrupt(_) => Self::OnlineUnavailable,
             Library::InvalidClientConfig(_) | Library::MissingClientConfig(_, _) => {

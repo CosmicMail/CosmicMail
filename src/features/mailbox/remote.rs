@@ -280,13 +280,15 @@ fn sync_headers(
     } else {
         let names = session
             .list(Some(""), Some("*"))
-            .map_err(|_| Error::Folder)?;
+            .map_err(accounts::logged(Error::Folder, "IMAP"))?;
         let Some(name) = folder_name(names.iter(), folder) else {
             return Ok(Default::default());
         };
         name.to_owned()
     };
-    let mailbox = session.examine(&path).map_err(|_| Error::Folder)?;
+    let mailbox = session
+        .examine(&path)
+        .map_err(accounts::logged(Error::Folder, "IMAP"))?;
     let uid_validity = mailbox.uid_validity.ok_or(Error::Fetch)?;
     if mailbox.exists == 0 {
         return Ok((
@@ -299,7 +301,7 @@ fn sync_headers(
     }
     let mut uids: Vec<_> = session
         .uid_search("ALL")
-        .map_err(|_| Error::Fetch)?
+        .map_err(accounts::logged(Error::Fetch, "IMAP"))?
         .into_iter()
         .collect();
     uids.sort_unstable();
@@ -344,7 +346,7 @@ fn sync_headers(
                     uid_set(batch.iter().copied()),
                     "(UID FLAGS RFC822.SIZE INTERNALDATE BODY.PEEK[HEADER])",
                 )
-                .map_err(|_| Error::Fetch)
+                .map_err(accounts::logged(Error::Fetch, "IMAP"))
         };
         let fetched = match fetched {
             Ok(fetched) => fetched,
@@ -451,7 +453,7 @@ fn sync_headers(
         } else {
             session
                 .uid_fetch(uid_set(batch.iter().copied()), "(UID FLAGS RFC822.SIZE)")
-                .map_err(|_| Error::Fetch)
+                .map_err(accounts::logged(Error::Fetch, "IMAP"))
         };
         let flags = match flags {
             Ok(flags) => flags,
@@ -636,7 +638,9 @@ pub(super) async fn change(
             let lock = cache.sync_lock(folder).ok()?;
             Some((cache, lock))
         });
-        let mailbox = session.select(&id.folder).map_err(|_| Error::Folder)?;
+        let mailbox = session
+            .select(&id.folder)
+            .map_err(accounts::logged(Error::Folder, "IMAP"))?;
         if mailbox.uid_validity != Some(id.uid_validity) {
             return Err(Error::MessageUnavailable);
         }
@@ -645,13 +649,13 @@ pub(super) async fn change(
             Change::Move(folder) => {
                 let names = session
                     .list(Some(""), Some("*"))
-                    .map_err(|_| Error::DestinationUnavailable)?;
+                    .map_err(accounts::logged(Error::DestinationUnavailable, "IMAP"))?;
                 let destination = folder_name(names.iter(), folder)
                     .filter(|name| *name != id.folder)
                     .ok_or(Error::DestinationUnavailable)?;
                 session
                     .uid_mv(uid, destination)
-                    .map_err(|_| Error::ChangeFailed)?;
+                    .map_err(accounts::logged(Error::ChangeFailed, "IMAP"))?;
             }
             Change::DeletePermanently => {
                 if folder != Folder::Trash {
@@ -659,11 +663,13 @@ pub(super) async fn change(
                 }
                 let names = session
                     .list(Some(""), Some("*"))
-                    .map_err(|_| Error::Folder)?;
+                    .map_err(accounts::logged(Error::Folder, "IMAP"))?;
                 if folder_name(names.iter(), Folder::Trash) != Some(id.folder.as_str()) {
                     return Err(Error::MessageUnavailable);
                 }
-                let capabilities = session.capabilities().map_err(|_| Error::ChangeFailed)?;
+                let capabilities = session
+                    .capabilities()
+                    .map_err(accounts::logged(Error::ChangeFailed, "IMAP"))?;
                 if !["UIDPLUS", "IMAP4rev2", "IMAP4REV2"]
                     .into_iter()
                     .any(|name| capabilities.has_str(name))
@@ -672,13 +678,13 @@ pub(super) async fn change(
                 }
                 let flags = session
                     .uid_fetch(&uid, "(UID FLAGS)")
-                    .map_err(|_| Error::ChangeFailed)?;
+                    .map_err(accounts::logged(Error::ChangeFailed, "IMAP"))?;
                 if let Some(message) = flags.iter().find(|message| message.uid == Some(id.uid)) {
                     let already_deleted = message.flags().contains(&imap::types::Flag::Deleted);
                     if !already_deleted {
                         session
                             .uid_store(&uid, "+FLAGS.SILENT (\\Deleted)")
-                            .map_err(|_| Error::ChangeFailed)?;
+                            .map_err(accounts::logged(Error::ChangeFailed, "IMAP"))?;
                     }
                     if session.uid_expunge(&uid).is_err() {
                         if !already_deleted {
@@ -699,7 +705,7 @@ pub(super) async fn change(
                 };
                 session
                     .uid_store(uid, command)
-                    .map_err(|_| Error::ChangeFailed)?;
+                    .map_err(accounts::logged(Error::ChangeFailed, "IMAP"))?;
             }
             Change::Flagged(flagged) => {
                 let command = if flagged {
@@ -709,7 +715,7 @@ pub(super) async fn change(
                 };
                 session
                     .uid_store(uid, command)
-                    .map_err(|_| Error::ChangeFailed)?;
+                    .map_err(accounts::logged(Error::ChangeFailed, "IMAP"))?;
             }
         }
         if let Some((cache, _lock)) = cache
@@ -735,7 +741,9 @@ pub async fn body(account: Account, id: MailId) -> Result<Arc<[u8]>, Error> {
         return Ok(bytes.into());
     }
     accounts::with_imap(account, move |session| {
-        let mailbox = session.examine(&id.folder).map_err(|_| Error::Folder)?;
+        let mailbox = session
+            .examine(&id.folder)
+            .map_err(accounts::logged(Error::Folder, "IMAP"))?;
         if mailbox.uid_validity != Some(id.uid_validity) {
             return Err(Error::MessageUnavailable);
         }
@@ -744,7 +752,7 @@ pub async fn body(account: Account, id: MailId) -> Result<Arc<[u8]>, Error> {
                 id.uid.to_string(),
                 format!("(UID BODY.PEEK[]<0.{}>)", MAX_BODY_BYTES + 1),
             )
-            .map_err(|_| Error::Fetch)?;
+            .map_err(accounts::logged(Error::Fetch, "IMAP"))?;
         let body = messages
             .iter()
             .find(|message| message.uid == Some(id.uid))

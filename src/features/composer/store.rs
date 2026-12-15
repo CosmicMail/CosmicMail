@@ -28,7 +28,8 @@ impl Store {
                 std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share"))
             })
             .ok_or(io::ErrorKind::NotFound)?
-            .join("dev.edfloreshz.Mail/drafts");
+            .join(crate::config::APP_ID)
+            .join("drafts");
         fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)

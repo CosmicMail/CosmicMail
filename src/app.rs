@@ -128,7 +128,7 @@ impl cosmic::Application for AppModel {
     type Flags = Flags;
     type Message = Message;
 
-    const APP_ID: &'static str = "dev.edfloreshz.Mail";
+    const APP_ID: &'static str = crate::config::APP_ID;
 
     fn core(&self) -> &cosmic::Core {
         &self.core

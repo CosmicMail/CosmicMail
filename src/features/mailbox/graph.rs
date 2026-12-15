@@ -46,6 +46,9 @@ impl GraphError {
     }
 
     fn mailbox_error(self, fallback: Error) -> Error {
+        if let Self::Request(error) = &self {
+            eprintln!("mail: Microsoft Graph: {error}");
+        }
         match self {
             Self::Account(error) => error.into(),
             Self::WrongFolder => Error::MessageUnavailable,

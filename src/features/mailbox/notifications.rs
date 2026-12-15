@@ -4,7 +4,7 @@ use crate::fl;
 use std::collections::HashMap;
 use zbus::zvariant::Value;
 
-const APP_ID: &str = "dev.edfloreshz.Mail";
+use crate::config::APP_ID;
 
 pub(super) async fn new_mail(account: uuid::Uuid, count: usize) {
     if let Err(error) = send(account, count).await {

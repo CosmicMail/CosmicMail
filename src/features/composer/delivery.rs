@@ -61,6 +61,7 @@ pub(super) async fn send(store: Store, draft: Draft, account: Account) -> Result
 
 fn deliver(transport: &lettre::SmtpTransport, message: &Message) -> Result<(), Error> {
     transport.send(message).map(|_| ()).map_err(|error| {
+        eprintln!("mail: SMTP send: {error}");
         if error.status().is_some() || error.is_client() || error.is_tls() {
             Error::Rejected
         } else {

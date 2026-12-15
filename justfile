@@ -1,7 +1,7 @@
 # Name of the application's binary.
 name := 'cosmic-ext-mail'
 # The unique ID of the application.
-appid := 'dev.edfloreshz.Mail'
+appid := 'app.cosmicmail.Mail'
 
 # Path to root file system, which defaults to `/`.
 rootdir := ''
@@ -56,9 +56,14 @@ check *args:
 # Runs a clippy check with JSON message format
 check-json: (check '--message-format=json')
 
+# On Linux the Secret portal identifies an app by its systemd unit. Run in an
+# app-<appid> scope so a terminal launch gets the same account-store key as
+# the installed app, instead of the terminal's.
+app-scope := if os() == 'linux' { 'systemd-run --user --scope --quiet --collect --unit=app-' + appid + '-$$.scope' } else { '' }
+
 # Run the application for testing purposes
 run *args:
-    env RUST_BACKTRACE=full cargo run --release --locked {{args}}
+    {{app-scope}} env RUST_BACKTRACE=full cargo run --release --locked {{args}}
 
 # Installs files
 install:
@@ -136,7 +141,7 @@ appimage:
     set -euo pipefail
     export ARCH=x86_64
     APPIMAGE=Mail-x86_64.AppImage
-    repository="${GITHUB_REPOSITORY:-cosmic-utils/cosmic-ext-mail}"
+    repository="${GITHUB_REPOSITORY:-CosmicMail/CosmicMail}"
 
     if [[ "$(uname -sm)" != "Linux x86_64" ]]; then
         echo "AppImage packaging requires Linux x86_64." >&2
