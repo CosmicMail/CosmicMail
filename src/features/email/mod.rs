@@ -212,18 +212,26 @@ impl EmailView {
         self.runtime.wake();
     }
 
-    pub fn view<Message>(&self) -> Element<'_, Message> {
+    pub fn view<Message: 'static>(&self) -> Element<'_, Message> {
         Element::new(Pane {
             preview: self,
             appearance: pane::Appearance::Fixed,
+            on_mailto: None,
         })
     }
 
     /// Renders message bodies using the COSMIC theme of the enclosing window.
-    pub fn view_themed<Message>(&self, dark_override: Option<bool>) -> Element<'_, Message> {
+    /// Clicked `mailto:` links are passed to `on_mailto`; web links open in
+    /// the desktop's browser.
+    pub fn view_themed<'a, Message: 'static>(
+        &'a self,
+        dark_override: Option<bool>,
+        on_mailto: impl Fn(String) -> Message + 'a,
+    ) -> Element<'a, Message> {
         Element::new(Pane {
             preview: self,
             appearance: pane::Appearance::Themed(dark_override),
+            on_mailto: Some(Box::new(on_mailto)),
         })
     }
 

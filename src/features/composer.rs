@@ -281,6 +281,26 @@ impl Composer {
         ])
     }
 
+    /// Starts a draft from a `mailto:` link (RFC 6068). When the link was in
+    /// a message sent to one of the account's send-as addresses, the draft
+    /// is sent from that address.
+    pub fn compose_mailto(
+        &mut self,
+        url: &str,
+        account: Option<Uuid>,
+        addressed_to: &[String],
+    ) -> Task<Message> {
+        let Some(mailto) = Mailto::parse(url) else {
+            return Task::none();
+        };
+        let mut draft = Draft::new(account);
+        draft.from = account.and_then(|account| self.alias_for(account, addressed_to));
+        draft.inputs = mailto.recipients.map(|addresses| addresses.join(", "));
+        draft.subject = mailto.subject;
+        draft.body = mailto.body;
+        self.open(draft)
+    }
+
     pub fn compose_to(&mut self, address: String, account: Option<Uuid>) -> Task<Message> {
         let mut draft = Draft::new(account);
         draft.inputs[0] = address;
@@ -656,9 +676,91 @@ impl Composer {
     }
 }
 
+/// The fields of a `mailto:` link.
+#[derive(Debug, Default, PartialEq)]
+struct Mailto {
+    /// To, Cc and Bcc, in the composer's field order.
+    recipients: [Vec<String>; 3],
+    subject: String,
+    body: String,
+}
+
+impl Mailto {
+    fn parse(url: &str) -> Option<Self> {
+        let (scheme, rest) = url.split_once(':')?;
+        if !scheme.eq_ignore_ascii_case("mailto") {
+            return None;
+        }
+        // Percent-decode only: in mailto links `+` is a literal character,
+        // as in `name+tag@example.com`, not an encoded space.
+        let decode = |text: &str| urlencoding::decode(text).ok().map(std::borrow::Cow::into_owned);
+        let addresses = |text: &str| -> Vec<String> {
+            decode(text)
+                .unwrap_or_default()
+                .split(',')
+                .map(str::trim)
+                .filter(|address| !address.is_empty())
+                .map(str::to_owned)
+                .collect()
+        };
+        let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
+        let mut mailto = Self::default();
+        mailto.recipients[0] = addresses(path);
+        for pair in query.split('&') {
+            let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+            match name.to_ascii_lowercase().as_str() {
+                "to" => mailto.recipients[0].extend(addresses(value)),
+                "cc" => mailto.recipients[1].extend(addresses(value)),
+                "bcc" => mailto.recipients[2].extend(addresses(value)),
+                "subject" => {
+                    mailto.subject = decode(value)
+                        .unwrap_or_default()
+                        .replace(['\r', '\n'], " ");
+                }
+                "body" => {
+                    mailto.body = decode(value)
+                        .unwrap_or_default()
+                        .replace("\r\n", "\n")
+                        .replace('\r', "\n");
+                }
+                _ => {}
+            }
+        }
+        Some(mailto)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mailto_links_fill_recipients_subject_and_body() {
+        let mailto = Mailto::parse(
+            "mailto:a@example.com,b+tag@example.com?CC=c%40example.com&bcc=d@example.com\
+             &subject=Hello%20there%0D%0Ainjected&body=Line%201%0D%0ALine+2&x-other=1",
+        )
+        .unwrap();
+        assert_eq!(
+            mailto,
+            Mailto {
+                recipients: [
+                    vec!["a@example.com".into(), "b+tag@example.com".into()],
+                    vec!["c@example.com".into()],
+                    vec!["d@example.com".into()],
+                ],
+                subject: "Hello there  injected".into(),
+                body: "Line 1\nLine+2".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn mailto_links_without_an_address_or_from_other_schemes() {
+        let mailto = Mailto::parse("MAILTO:?to=a@example.com").unwrap();
+        assert_eq!(mailto.recipients[0], vec!["a@example.com".to_owned()]);
+        assert_eq!(Mailto::parse("https://example.com"), None);
+    }
 
     fn account(email: &str) -> Account {
         Account {

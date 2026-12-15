@@ -18,12 +18,15 @@ pub(super) enum Appearance {
     Themed(Option<bool>),
 }
 
-pub(super) struct Pane<'a> {
+pub(super) struct Pane<'a, Message> {
     pub(super) preview: &'a EmailView,
     pub(super) appearance: Appearance,
+    /// Turns a clicked `mailto:` link into a message for the app's own
+    /// composer. Without it, mail links are ignored.
+    pub(super) on_mailto: Option<Box<dyn Fn(String) -> Message + 'a>>,
 }
 
-impl<Message> Widget<Message, Theme, Renderer> for Pane<'_> {
+impl<Message> Widget<Message, Theme, Renderer> for Pane<'_, Message> {
     fn size(&self) -> Size<Length> {
         Size::new(Length::Fill, Length::Fill)
     }
@@ -91,6 +94,17 @@ impl<Message> Widget<Message, Theme, Renderer> for Pane<'_> {
                 preview.update_frame(bounds, renderer);
                 if let Some(text) = preview.delegate.copied.borrow_mut().take() {
                     clipboard.write(clipboard::Kind::Standard, text);
+                }
+                if let Some(url) = preview.delegate.clicked_link.borrow_mut().take() {
+                    if url.scheme() == "mailto" {
+                        // Always write mail here, whatever the desktop's
+                        // default mail app is.
+                        if let Some(on_mailto) = &self.on_mailto {
+                            shell.publish(on_mailto(url.into()));
+                        }
+                    } else if let Err(error) = open::that_detached(url.as_str()) {
+                        eprintln!("mail: could not open link {url}: {error}");
+                    }
                 }
                 return;
             }

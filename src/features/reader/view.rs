@@ -45,7 +45,7 @@ impl Reader {
                 .email
                 .as_ref()
                 .expect("ready email view")
-                .view_themed(self.theme_overrides.get(&mail.id).copied()),
+                .view_themed(self.theme_overrides.get(&mail.id).copied(), Message::OpenMailto),
             Body::Failed(error) => widget::column::with_capacity(2)
                 .padding(12)
                 .spacing(8)

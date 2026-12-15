@@ -21,6 +21,8 @@ pub(super) struct Delegate {
     document: RefCell<Document>,
     pub(super) frame_ready: Cell<bool>,
     pub(super) copied: RefCell<Option<String>>,
+    /// A link the user clicked, to open outside the reader.
+    pub(super) clicked_link: RefCell<Option<Url>>,
     pub(super) cursor: Cell<servo::Cursor>,
 }
 
@@ -38,11 +40,21 @@ impl ServoDelegate for BlockBackgroundNetwork {
 
 impl WebViewDelegate for Delegate {
     fn request_navigation(&self, _: WebView, request: NavigationRequest) {
-        if request.url == self.document.borrow().url {
+        let mut current = self.document.borrow().url.clone();
+        current.set_fragment(None);
+        let mut target = request.url.clone();
+        target.set_fragment(None);
+        // The message itself, or a jump to a point within it.
+        if target == current {
             request.allow();
-        } else {
-            request.deny();
+            return;
         }
+        // Never load other pages inside the reader; hand web and mail links
+        // to the desktop instead.
+        if matches!(request.url.scheme(), "http" | "https" | "mailto") {
+            *self.clicked_link.borrow_mut() = Some(request.url.clone());
+        }
+        request.deny();
     }
 
     fn load_web_resource(&self, _: WebView, load: WebResourceLoad) {
@@ -125,6 +137,7 @@ impl Delegate {
             }),
             frame_ready: Cell::new(false),
             copied: RefCell::new(None),
+            clicked_link: RefCell::new(None),
             cursor: Cell::new(servo::Cursor::default()),
         }
     }
@@ -137,6 +150,7 @@ impl Delegate {
         };
         self.frame_ready.set(false);
         self.copied.borrow_mut().take();
+        self.clicked_link.borrow_mut().take();
     }
 
     pub(super) fn remote_images_enabled(&self) -> bool {
@@ -149,6 +163,7 @@ impl Delegate {
         document.remote_images = remote_images;
         self.frame_ready.set(false);
         self.copied.borrow_mut().take();
+        self.clicked_link.borrow_mut().take();
     }
 
     pub(super) fn is_current_url(&self, url: &Url) -> bool {
