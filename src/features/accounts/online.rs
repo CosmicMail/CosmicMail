@@ -23,8 +23,8 @@ pub(super) async fn manager() -> Result<&'static Accounts, Error> {
                     Provider::Google,
                     Service::Mail,
                     ClientConfig {
-                        client_id: "905031069686-urv8dmmbk8vvqhi32i8j21458mln9311.apps.googleusercontent.com".into(),
-                        client_secret: Some(SecretString::new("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")),
+                        client_id: "271111334552-1648knnbm8kl96m1ac65qq7ftcr2ue5e.apps.googleusercontent.com".into(),
+                        client_secret: Some(SecretString::new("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")),
                         redirect_uri: None,
                     },
                 )
