@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="resources/icons/hicolor/scalable/apps/icon.svg" width="160" alt="CosmicMail logo: an envelope with a golden planet ring" />
+  <img src="resources/logo.svg" width="160" alt="CosmicMail logo: an envelope with a golden planet ring" />
   <h1>CosmicMail</h1>
   <p><strong>A fast, private mail client for the COSMIC™ desktop.</strong></p>
   <p>
