@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use super::{
-    Change, Contact, Folder, Mail, MailId,
+    Change, Contact, CustomFolder, Folder, Mail, MailId,
     cache::{self, Cache, Snapshot},
 };
 use crate::{
@@ -67,7 +67,7 @@ pub(super) async fn cached(accounts: Vec<Account>, folder: Folder) -> Option<Fol
     tokio::task::spawn_blocking(move || {
         let mut contents = FolderContents::default();
         let mut found = false;
-        for account in accounts {
+        for account in accounts.into_iter().filter(|a| folder.includes(a.id)) {
             if let Some(snapshot) =
                 Cache::for_account(&account).and_then(|cache| cache.snapshot(folder))
             {
@@ -132,7 +132,8 @@ pub(super) async fn load(
     prefetch: bool,
     stream_headers: bool,
 ) -> FolderContents {
-    let mut results = stream::iter(accounts.into_iter().map(|account| {
+    let accounts = accounts.into_iter().filter(|a| folder.includes(a.id));
+    let mut results = stream::iter(accounts.map(|account| {
         let downloads = downloads.clone();
         async move {
             let email = account.email.clone();
@@ -275,16 +276,18 @@ fn sync_headers(
     downloads: &mpsc::UnboundedSender<DownloadEvent>,
     stream_headers: bool,
 ) -> Result<(Snapshot, HashMap<u32, Option<u32>>), Error> {
-    let path = if folder == Folder::Inbox {
-        "INBOX".to_owned()
-    } else {
-        let names = session
-            .list(Some(""), Some("*"))
-            .map_err(accounts::logged(Error::Folder, "IMAP"))?;
-        let Some(name) = folder_name(names.iter(), folder) else {
-            return Ok(Default::default());
-        };
-        name.to_owned()
+    let path = match folder {
+        Folder::Inbox => "INBOX".to_owned(),
+        Folder::Custom(id) => id.get().path.clone(),
+        _ => {
+            let names = session
+                .list(Some(""), Some("*"))
+                .map_err(accounts::logged(Error::Folder, "IMAP"))?;
+            let Some(name) = folder_name(names.iter(), folder) else {
+                return Ok(Default::default());
+            };
+            name.to_owned()
+        }
     };
     let mailbox = session
         .examine(&path)
@@ -582,22 +585,122 @@ fn prefetch_bodies(
     }
 }
 
+fn selectable(name: &Name) -> bool {
+    !name.attributes().iter().any(|attr| {
+        matches!(attr, NameAttribute::NoSelect)
+            || matches!(attr, NameAttribute::Custom(value)
+                if value.eq_ignore_ascii_case("\\Noselect")
+                    || value.eq_ignore_ascii_case("\\NonExistent"))
+    })
+}
+
+/// Lists each IMAP account's folders other than INBOX and the standard
+/// folders. An account that cannot be reached contributes none.
+pub(crate) async fn custom_folders(accounts: Vec<Account>) -> Vec<CustomFolder> {
+    let lists = stream::iter(
+        accounts
+            .into_iter()
+            .filter(|account| !account.microsoft_graph)
+            .map(|account| {
+                let id = account.id;
+                accounts::with_imap(account, move |session| -> Result<_, Error> {
+                    let names = session
+                        .list(Some(""), Some("*"))
+                        .map_err(accounts::logged(Error::Folder, "IMAP folder list"))?;
+                    Ok(custom_folders_in(id, names.iter()))
+                })
+            }),
+    )
+    .buffer_unordered(4)
+    .collect::<Vec<_>>()
+    .await;
+    lists.into_iter().flatten().flatten().collect()
+}
+
+fn custom_folders_in<'a>(
+    account: uuid::Uuid,
+    names: impl Iterator<Item = &'a Name> + Clone,
+) -> Vec<CustomFolder> {
+    let standard: Vec<&str> = Folder::ALL
+        .into_iter()
+        .filter_map(|folder| folder_name(names.clone(), folder))
+        .collect();
+    let mut folders: Vec<CustomFolder> = names
+        .filter(|name| selectable(name))
+        .filter(|name| !name.name().eq_ignore_ascii_case("INBOX"))
+        .filter(|name| !standard.contains(&name.name()))
+        .map(|name| {
+            let decoded = decode_folder_name(name.name());
+            let label = match name.delimiter() {
+                Some(delimiter) if !delimiter.is_empty() => {
+                    decoded.split(delimiter).collect::<Vec<_>>().join(" / ")
+                }
+                _ => decoded,
+            };
+            CustomFolder {
+                account,
+                path: name.name().to_owned(),
+                label,
+            }
+        })
+        .collect();
+    folders.sort_by_cached_key(|folder| folder.label.to_lowercase());
+    folders
+}
+
+/// Decodes IMAP's modified UTF-7 (RFC 3501 section 5.1.3) for display,
+/// keeping the raw name if it is malformed.
+fn decode_folder_name(name: &str) -> String {
+    use base64::Engine;
+
+    let mut decoded = String::with_capacity(name.len());
+    let mut rest = name;
+    while let Some(start) = rest.find('&') {
+        decoded.push_str(&rest[..start]);
+        let Some(end) = rest[start..].find('-').map(|end| start + end) else {
+            return name.to_owned();
+        };
+        let encoded = &rest[start + 1..end];
+        if encoded.is_empty() {
+            decoded.push('&');
+        } else {
+            let Ok(bytes) =
+                base64::engine::general_purpose::STANDARD_NO_PAD.decode(encoded.replace(',', "/"))
+            else {
+                return name.to_owned();
+            };
+            let units: Vec<u16> = bytes
+                .chunks_exact(2)
+                .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+                .collect();
+            let Ok(text) = String::from_utf16(&units) else {
+                return name.to_owned();
+            };
+            decoded.push_str(&text);
+        }
+        rest = &rest[end + 1..];
+    }
+    decoded.push_str(rest);
+    decoded
+}
+
 fn folder_name<'a>(
     names: impl Iterator<Item = &'a Name> + Clone,
     folder: Folder,
 ) -> Option<&'a str> {
     let (attribute, aliases): (&str, &[&str]) = match folder {
         Folder::Drafts => ("\\Drafts", &["Drafts", "Draft"]),
-        Folder::Sent => ("\\Sent", &["Sent", "Sent Mail", "Sent Items"]),
+        Folder::Sent => (
+            "\\Sent",
+            &["Sent", "Sent Mail", "Sent Items", "Sent Messages"],
+        ),
         Folder::Archive => ("\\Archive", &["Archive", "Archives"]),
         Folder::Junk => ("\\Junk", &["Junk", "Spam", "Junk Email"]),
         Folder::Trash => ("\\Trash", &["Trash", "Deleted Items", "Deleted Messages"]),
         Folder::Inbox => return Some("INBOX"),
+        Folder::Custom(_) => return None,
     };
-    let selectable = names.filter(|name| !name.attributes().iter().any(|attr| {
-        matches!(attr, NameAttribute::NoSelect)
-            || matches!(attr, NameAttribute::Custom(value) if value.eq_ignore_ascii_case("\\Noselect"))
-    }));
+    let selectable = names.filter(|name| selectable(name));
     selectable
         .clone()
         .find(|name| {
@@ -894,5 +997,91 @@ mod header_tests {
             uid_set([u32::MAX, u32::MAX - 1].into_iter()),
             "4294967294:4294967295"
         );
+    }
+}
+
+#[cfg(test)]
+mod folder_tests {
+    use super::*;
+    use std::io::{Cursor, Read, Write};
+
+    /// A fake IMAP server that replays a scripted response and ignores
+    /// whatever the client sends.
+    struct Replay(Cursor<Vec<u8>>);
+
+    impl Read for Replay {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.0.read(buf)
+        }
+    }
+
+    impl Write for Replay {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn listed(list: &str) -> Vec<CustomFolder> {
+        let script = format!("a1 OK logged in\r\n{list}a2 OK listed\r\n");
+        let client = imap::Client::new(Replay(Cursor::new(script.into_bytes())));
+        let mut session = client.login("user", "secret").map_err(|(e, _)| e).unwrap();
+        let names = session.list(Some(""), Some("*")).unwrap();
+        custom_folders_in(uuid::Uuid::nil(), names.iter())
+    }
+
+    #[test]
+    fn lists_only_folders_that_are_not_standard() {
+        // Shaped like iCloud's LIST reply: standard folders without
+        // special-use flags, plus nested and non-selectable folders.
+        let folders = listed(concat!(
+            "* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n",
+            "* LIST (\\HasNoChildren) \"/\" \"Sent Messages\"\r\n",
+            "* LIST (\\HasNoChildren) \"/\" \"Drafts\"\r\n",
+            "* LIST (\\HasNoChildren) \"/\" \"Deleted Messages\"\r\n",
+            "* LIST (\\HasNoChildren) \"/\" \"Junk\"\r\n",
+            "* LIST (\\HasNoChildren) \"/\" \"Archive\"\r\n",
+            "* LIST (\\HasChildren) \"/\" \"Projects\"\r\n",
+            "* LIST (\\HasNoChildren) \"/\" \"Projects/2026\"\r\n",
+            "* LIST (\\Noselect \\HasChildren) \"/\" \"Old\"\r\n",
+            "* LIST (\\HasNoChildren) \"/\" \"receipts\"\r\n",
+        ));
+        let labels: Vec<_> = folders.iter().map(|f| f.label.as_str()).collect();
+        assert_eq!(labels, ["Projects", "Projects / 2026", "receipts"]);
+        assert_eq!(folders[1].path, "Projects/2026");
+    }
+
+    #[test]
+    fn special_use_flags_mark_standard_folders_under_any_name() {
+        let folders = listed(concat!(
+            "* LIST (\\HasNoChildren \\Sent) \"/\" \"Skickat\"\r\n",
+            "* LIST (\\HasNoChildren) \"/\" \"Family\"\r\n",
+        ));
+        let labels: Vec<_> = folders.iter().map(|f| f.label.as_str()).collect();
+        assert_eq!(labels, ["Family"]);
+    }
+
+    #[test]
+    fn folder_names_decode_from_modified_utf7() {
+        assert_eq!(decode_folder_name("Kvitton/&AMQ-renden"), "Kvitton/Ärenden");
+        assert_eq!(decode_folder_name("Tom &- Jerry"), "Tom & Jerry");
+        assert_eq!(decode_folder_name("&ZeVnLIqe-"), "日本語");
+        assert_eq!(decode_folder_name("plain"), "plain");
+        assert_eq!(decode_folder_name("broken&AMQ"), "broken&AMQ");
+    }
+
+    #[test]
+    fn interning_gives_one_handle_per_account_and_path() {
+        let folder = |path: &str| CustomFolder {
+            account: uuid::Uuid::nil(),
+            path: path.into(),
+            label: path.into(),
+        };
+        let a = folder("Interned/A").intern();
+        assert_eq!(a, folder("Interned/A").intern());
+        assert_ne!(a, folder("Interned/B").intern());
+        assert_eq!(a.get().path, "Interned/A");
     }
 }

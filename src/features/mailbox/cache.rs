@@ -46,14 +46,19 @@ impl Cache {
     }
 
     fn snapshot_path(&self, folder: Folder) -> PathBuf {
-        self.0.join(match folder {
-            Folder::Inbox => "inbox.json",
-            Folder::Drafts => "drafts.json",
-            Folder::Sent => "sent.json",
-            Folder::Archive => "archive.json",
-            Folder::Junk => "junk.json",
-            Folder::Trash => "trash.json",
-        })
+        let name = match folder {
+            Folder::Inbox => "inbox",
+            Folder::Drafts => "drafts",
+            Folder::Sent => "sent",
+            Folder::Archive => "archive",
+            Folder::Junk => "junk",
+            Folder::Trash => "trash",
+            Folder::Custom(id) => {
+                let digest = Sha256::digest(id.get().path.as_bytes());
+                return self.0.join(format!("folder-{digest:x}.json"));
+            }
+        };
+        self.0.join(format!("{name}.json"))
     }
 
     pub fn snapshot(&self, folder: Folder) -> Option<Snapshot> {
