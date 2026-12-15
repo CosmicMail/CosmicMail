@@ -7,7 +7,7 @@ description = "A mail client for the COSMIC desktop"
 repository = "https://github.com/CosmicMail/CosmicMail"
 
 [dependencies]
-accounts = { git = "https://github.com/cosmic-ext-orbit/cosmic-ext-accounts", features = ["mail", "libcosmic"] }
+accounts = { git = "https://github.com/CosmicMail/cosmic-ext-accounts", rev = "e09ce43b1a5f0c732a19827b50245463e828f55a", features = ["mail", "libcosmic"] }
 base64 = "0.22"
 chrono = "0.4"
 euclid = "0.22"
