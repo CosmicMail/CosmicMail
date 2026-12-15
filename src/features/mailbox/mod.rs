@@ -55,7 +55,7 @@ pub struct Place {
 /// A row of the sidebar, in display order.
 pub enum SidebarRow {
     /// An account's address, heading its folders.
-    Account { email: String },
+    Account { id: uuid::Uuid, email: String },
     /// A folder; `id` is its entry in the navigation model.
     Folder {
         id: nav_bar::Id,
@@ -67,7 +67,7 @@ pub enum SidebarRow {
 }
 
 enum Row {
-    Account(String),
+    Account(uuid::Uuid, String),
     Folder(nav_bar::Id),
 }
 
@@ -418,7 +418,8 @@ impl Mailbox {
         self.rows
             .iter()
             .filter_map(|row| match row {
-                Row::Account(email) => Some(SidebarRow::Account {
+                Row::Account(id, email) => Some(SidebarRow::Account {
+                    id: *id,
                     email: email.clone(),
                 }),
                 Row::Folder(id) => {
@@ -487,7 +488,7 @@ impl Mailbox {
         self.rows.clear();
         let mut open = None;
         for (account, email) in &self.accounts {
-            self.rows.push(Row::Account(email.clone()));
+            self.rows.push(Row::Account(*account, email.clone()));
             let custom = self
                 .custom_folders
                 .iter()
@@ -799,7 +800,7 @@ mod tests {
             .sidebar()
             .into_iter()
             .map(|row| match row {
-                SidebarRow::Account { email } => email,
+                SidebarRow::Account { email, .. } => email,
                 SidebarRow::Folder {
                     label,
                     indent,

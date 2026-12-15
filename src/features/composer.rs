@@ -24,9 +24,16 @@ use store::{ATTACHMENT_LIMIT, Store};
 #[derive(Clone, Debug)]
 pub enum Message {
     Open,
+    /// Opens a new message sent from the given account, if it exists.
+    OpenFrom(Option<Uuid>),
     OpenDraft(Uuid),
     Close,
     Autosave,
+    /// Chooses the sending account, by its index in the account list. The
+    /// message is then sent from the account's own address.
+    SetAccount(usize),
+    /// Chooses the From address of the sending account, by its index in
+    /// [`Composer::addresses`]: the account's own address, then its aliases.
     SetFrom(usize),
     ToggleRecipients,
     AddressChanged(usize, String),
@@ -75,6 +82,15 @@ pub struct Identity {
     pub address: String,
     /// The account's own address, shown next to an alias.
     pub via: Option<String>,
+}
+
+/// An account's own address followed by its send-as addresses, without
+/// duplicates.
+pub fn addresses(account: &Account, send_as: &BTreeMap<Uuid, Vec<String>>) -> Vec<String> {
+    identities(std::slice::from_ref(account), send_as)
+        .into_iter()
+        .map(|identity| identity.address)
+        .collect()
 }
 
 /// Lists each account's own address followed by its send-as addresses.
@@ -242,9 +258,6 @@ impl Composer {
         self.send_as = send_as;
     }
 
-    fn identities(&self, accounts: &[Account]) -> Vec<Identity> {
-        identities(accounts, &self.send_as)
-    }
 
     /// The send-as address of `account` that a message was delivered to, so
     /// a reply or forward goes out from the same alias.
@@ -421,6 +434,12 @@ impl Composer {
             Message::Open => {
                 return self.open(Draft::new(accounts.first().map(|account| account.id)));
             }
+            Message::OpenFrom(account) => {
+                let account = account
+                    .filter(|id| accounts.iter().any(|known| known.id == *id))
+                    .or_else(|| accounts.first().map(|known| known.id));
+                return self.open(Draft::new(account));
+            }
             Message::OpenDraft(id) => {
                 if let Some(draft) = self.drafts.iter().find(|draft| draft.id == id).cloned() {
                     return self.open(draft);
@@ -482,11 +501,25 @@ impl Composer {
                         }
                     }
                     _ if !session.editable() => (),
+                    Message::SetAccount(index) => {
+                        if let Some(account) = accounts.get(index)
+                            && session.draft.account != Some(account.id)
+                        {
+                            session.draft.account = Some(account.id);
+                            session.draft.from = None;
+                            session.dirty = true;
+                        }
+                    }
                     Message::SetFrom(index) => {
-                        if let Some(identity) = identities(accounts, &self.send_as).get(index) {
-                            session.draft.account = Some(identity.account);
-                            session.draft.from =
-                                identity.via.is_some().then(|| identity.address.clone());
+                        let addresses = session
+                            .draft
+                            .account
+                            .and_then(|id| accounts.iter().find(|account| account.id == id))
+                            .map(|account| addresses(account, &self.send_as))
+                            .unwrap_or_default();
+                        if let Some(address) = addresses.get(index) {
+                            // Index 0 is the account's own address.
+                            session.draft.from = (index > 0).then(|| address.clone());
                             session.dirty = true;
                         }
                     }
