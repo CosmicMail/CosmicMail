@@ -238,3 +238,7 @@ mail-permanent-delete-unsupported = This mail server does not support permanentl
 mail-expand-thread = Expand thread
 mail-collapse-thread = Collapse thread
 mail-thread-count = { $count } messages
+
+account-menu = Account options
+account-menu-rules = Create email rule…
+account-menu-settings = Account settings

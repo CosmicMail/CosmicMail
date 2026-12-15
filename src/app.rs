@@ -17,6 +17,7 @@ use cosmic::iced::{Length, Subscription, window};
 use cosmic::prelude::*;
 use cosmic::widget::{self, about::About, menu, nav_bar, pane_grid};
 mod shortcuts;
+mod sidebar;
 
 const SIDEBAR_COLLAPSE_WIDTH: f32 = 900.0;
 const SINGLE_PANE_WIDTH: f32 = 600.0;
@@ -300,6 +301,17 @@ impl cosmic::Application for AppModel {
         Some(self.mailbox.nav_model())
     }
 
+    fn nav_bar(&self) -> Option<Element<'_, cosmic::Action<Message>>> {
+        if !self.core.nav_bar_active() {
+            return None;
+        }
+        Some(sidebar::view(
+            &self.mailbox,
+            self.core.is_condensed(),
+            self.core.main_window_id(),
+        ))
+    }
+
     fn on_nav_select(&mut self, id: nav_bar::Id) -> Task<Message> {
         if !self.mailbox.select_folder(id) {
             return Task::none();
@@ -327,7 +339,7 @@ impl cosmic::Application for AppModel {
                     avatars
                         .subscription(self.mailbox.visible_sender_addresses(
                             self.search.query(),
-                            self.composer.draft_count(),
+                            self.composer.draft_count(self.mailbox.account()),
                         ))
                         .map(|(address, photo)| Message::SenderPhoto(address, photo))
                 });
@@ -604,8 +616,8 @@ impl cosmic::Application for AppModel {
                 // Drop folders of accounts removed while they were listed.
                 let usable = self.accounts.usable_vec();
                 folders.retain(|folder| usable.iter().any(|a| a.id == folder.account));
-                self.mailbox.set_account_emails(&usable);
-                if self.mailbox.set_custom_folders(folders) {
+                let accounts_changed = self.mailbox.set_accounts(&usable);
+                if self.mailbox.set_custom_folders(folders) || accounts_changed {
                     return self.reload_mail();
                 }
             }
@@ -651,7 +663,7 @@ impl cosmic::Application for AppModel {
             self.mailbox
                 .view(
                     self.search.query(),
-                    &self.composer.draft_rows(),
+                    &self.composer.draft_rows(self.mailbox.account()),
                     self.composer.draft_read_error(),
                     self.config.show_recipient_pictures,
                     self.sender_photos(),
@@ -1066,7 +1078,7 @@ impl AppModel {
                 let query = self.search.query();
                 let selection = self.mailbox.toggle_thread(key, query).or_else(|| {
                     self.mailbox
-                        .selection_for(query, self.composer.draft_count())
+                        .selection_for(query, self.composer.draft_count(self.mailbox.account()))
                 });
                 return self.select(selection);
             }
@@ -1080,7 +1092,7 @@ impl AppModel {
             mailbox::Message::Step(direction) => {
                 let (selection, scroll) = self.mailbox.step_selection(
                     self.search.query(),
-                    self.composer.draft_count(),
+                    self.composer.draft_count(self.mailbox.account()),
                     direction,
                 );
                 let task = Task::batch([
@@ -1096,7 +1108,7 @@ impl AppModel {
             mailbox::Message::TurnPage(direction) => {
                 let Some(scroll) = self.mailbox.turn_page(
                     self.search.query(),
-                    self.composer.draft_count(),
+                    self.composer.draft_count(self.mailbox.account()),
                     direction,
                 ) else {
                     return Task::none();
@@ -1105,7 +1117,7 @@ impl AppModel {
                 return Task::batch([
                     self.select(
                         self.mailbox
-                            .selection_for(self.search.query(), self.composer.draft_count()),
+                            .selection_for(self.search.query(), self.composer.draft_count(self.mailbox.account())),
                     ),
                     scroll.map(|message| Message::List(message).into()),
                 ]);
@@ -1127,7 +1139,7 @@ impl AppModel {
                 return Task::batch([
                     self.select(
                         self.mailbox
-                            .selection_for(self.search.query(), self.composer.draft_count()),
+                            .selection_for(self.search.query(), self.composer.draft_count(self.mailbox.account())),
                     ),
                     scroll.map(|message| Message::List(message).into()),
                 ]);
@@ -1142,7 +1154,7 @@ impl AppModel {
                 if let Some(selection_removed) = self.mailbox.apply_header_batch(request, batch) {
                     let selection = self
                         .mailbox
-                        .selection_for(self.search.query(), self.composer.draft_count());
+                        .selection_for(self.search.query(), self.composer.draft_count(self.mailbox.account()));
                     if selection_removed && selection.is_none() {
                         self.reader.set_open(false);
                         return self.load_body();
@@ -1157,7 +1169,7 @@ impl AppModel {
                 if self.mailbox.finish_load(request, contents, false).is_some() {
                     return self.select(
                         self.mailbox
-                            .selection_for(self.search.query(), self.composer.draft_count()),
+                            .selection_for(self.search.query(), self.composer.draft_count(self.mailbox.account())),
                     );
                 }
             }
@@ -1176,7 +1188,7 @@ impl AppModel {
                 {
                     let selection = self
                         .mailbox
-                        .selection_for(self.search.query(), self.composer.draft_count());
+                        .selection_for(self.search.query(), self.composer.draft_count(self.mailbox.account()));
                     if selection_removed && selection.is_none() {
                         self.reader.set_open(false);
                         return self.load_body();
@@ -1253,7 +1265,7 @@ impl AppModel {
                 self.reader.set_open(false);
                 return self
                     .mailbox
-                    .restore_list_position(self.search.query(), self.composer.draft_count())
+                    .restore_list_position(self.search.query(), self.composer.draft_count(self.mailbox.account()))
                     .map(|message| Message::List(message).into());
             }
             reader::Message::ShowRemoteImages => self.reader.set_remote_images(true),
@@ -1351,22 +1363,34 @@ impl AppModel {
         if self.checking_inbox || tokio::time::Instant::now() < self.inbox_retry_at {
             return Task::none();
         }
-        if self.mailbox.folder() == mailbox::Folder::Inbox {
-            return self
-                .mailbox
+        // An open inbox is refreshed in place; every other account's inbox
+        // is still checked, so new mail is noticed and notified for all.
+        let open_inbox = (self.mailbox.folder() == mailbox::Folder::Inbox)
+            .then(|| self.mailbox.account())
+            .flatten();
+        let refresh = if open_inbox.is_some() {
+            self.mailbox
                 .poll_inbox(&self.accounts)
-                .map(|message| Message::List(message).into());
-        }
-        let Ok(accounts) = self.accounts.usable() else {
-            return Task::none();
+                .map(|message| Message::List(message).into())
+        } else {
+            Task::none()
         };
-        if accounts.is_empty() {
-            return Task::none();
+        let others: Vec<_> = self
+            .accounts
+            .usable_vec()
+            .into_iter()
+            .filter(|account| Some(account.id) != open_inbox)
+            .collect();
+        if others.is_empty() {
+            return refresh;
         }
         self.checking_inbox = true;
-        Task::perform(mailbox::remote::poll_inbox(accounts.to_vec()), |success| {
-            Message::InboxChecked(success).into()
-        })
+        Task::batch([
+            refresh,
+            Task::perform(mailbox::remote::poll_inbox(others), |success| {
+                Message::InboxChecked(success).into()
+            }),
+        ])
     }
 
     fn discover_folders(&self) -> Task<Message> {
@@ -1377,6 +1401,7 @@ impl AppModel {
     }
 
     fn reload_mail(&mut self) -> Task<Message> {
+        self.mailbox.set_accounts(&self.accounts.usable_vec());
         let reload = self.mailbox.reload(&self.accounts);
         self.reader.set_open(false);
         Task::batch([
@@ -1394,7 +1419,7 @@ impl AppModel {
         Task::batch([
             self.select(
                 self.mailbox
-                    .selection_for(self.search.query(), self.composer.draft_count()),
+                    .selection_for(self.search.query(), self.composer.draft_count(self.mailbox.account())),
             ),
             scroll.map(|message| Message::List(message).into()),
         ])

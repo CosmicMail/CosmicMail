@@ -40,7 +40,7 @@ impl Mailbox {
         let card_radius = cosmic::theme::active().cosmic().corner_radii.radius_s;
         let page = self.page_for(drafts.len(), thread_rows.len());
         let mut rows = widget::column::with_capacity(self.contents.failures.len() + 3).spacing(4);
-        if self.folder == Folder::Drafts {
+        if self.folder() == Folder::Drafts {
             for (id, subject) in &drafts[page.drafts.clone()] {
                 rows = rows.push(
                     widget::button::standard(subject.clone())
@@ -192,7 +192,7 @@ impl Mailbox {
             .position(|&order| order == self.sort_order);
         let header = widget::row::with_capacity(3)
             .spacing(8)
-            .push(widget::text::title3(self.folder.label()).width(Length::Fill))
+            .push(widget::text::title3(self.folder().label()).width(Length::Fill))
             .push(widget::dropdown(
                 SortOrder::ALL.map(SortOrder::label).to_vec(),
                 sort_index,
@@ -308,7 +308,7 @@ impl Mailbox {
             ),
             divider(),
         ]);
-        if matches!(self.folder, Folder::Archive | Folder::Junk | Folder::Trash) {
+        if matches!(self.folder(), Folder::Archive | Folder::Junk | Folder::Trash) {
             items.push(item(
                 fl!("mail-move-to-inbox"),
                 Change(super::Change::Move(Folder::Inbox)),
@@ -319,12 +319,12 @@ impl Mailbox {
             (Folder::Junk, fl!("spam-message")),
             (Folder::Trash, fl!("delete-message")),
         ] {
-            if folder != self.folder {
+            if folder != self.folder() {
                 items.push(item(label, Change(super::Change::Move(folder))));
             }
         }
 
-        if self.folder == Folder::Trash {
+        if self.folder() == Folder::Trash {
             items.push(item(
                 fl!("mail-delete-permanently"),
                 RowAction::ConfirmPermanentDelete,

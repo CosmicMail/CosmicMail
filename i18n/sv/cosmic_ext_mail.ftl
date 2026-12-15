@@ -219,3 +219,7 @@ mail-permanent-delete-unsupported = Denna e-postserver stöder inte permanent bo
 mail-expand-thread = Expandera tråd
 mail-collapse-thread = Fäll in tråd
 mail-thread-count = { $count } meddelanden
+
+account-menu = Kontoalternativ
+account-menu-rules = Skapa e-postregel…
+account-menu-settings = Kontoinställningar
