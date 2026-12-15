@@ -181,6 +181,19 @@ pub(super) async fn add_imap_smtp(
         .map_err(Error::from)
 }
 
+pub(super) async fn update_imap_smtp(
+    id: Uuid,
+    settings: ImapSmtpSettings,
+    username: String,
+    password: Option<SecretString>,
+) -> Result<ManagedAccount, Error> {
+    manager()
+        .await?
+        .update_imap_smtp_account(id, settings, username, password)
+        .await
+        .map_err(Error::from)
+}
+
 pub(super) async fn reconnect(id: Uuid) -> Result<AuthRequest, Error> {
     manager().await?.reconnect(id).await.map_err(Error::from)
 }
@@ -236,9 +249,6 @@ pub(super) async fn mail_access(id: Uuid, refresh: bool) -> Result<Authenticatio
         };
         manager.refresh(id, resource).await?;
     }
-    if let Some(access) = custom_password_access(manager, id).await? {
-        return Ok(access);
-    }
     let credentials = manager.mail_access(id).await?;
     Ok(match credentials {
         MailCredentials::OAuth {
@@ -254,48 +264,4 @@ pub(super) async fn mail_access(id: Uuid, refresh: bool) -> Result<Authenticatio
             Password(password.expose().to_owned()),
         ),
     })
-}
-
-/// Reads the password of a custom IMAP/SMTP account directly.
-///
-/// The accounts library stores it under `Resource::ImapSmtp` but its
-/// `mail_access` looks it up under `Resource::Primary`, so every custom
-/// account fails with "credentials are missing or stale". Remove this once
-/// the library reads from the resource it writes to.
-async fn custom_password_access(
-    manager: &Accounts,
-    id: Uuid,
-) -> Result<Option<Authentication>, Error> {
-    let Some(account) = manager.get(id).await else {
-        return Ok(None);
-    };
-    let Endpoint::ImapSmtp(settings) = &account.endpoint else {
-        return Ok(None);
-    };
-    if account.provider != Provider::CustomImapSmtp || !account.enabled {
-        return Ok(None);
-    }
-    let credential = manager.credential(id, Resource::ImapSmtp).await?;
-    if credential.token_type != "password" {
-        return Ok(None);
-    }
-    let password = credential
-        .secret
-        .as_deref()
-        .and_then(|bytes| std::str::from_utf8(bytes).ok())
-        .map(str::to_owned)
-        .ok_or(Error::Password)?;
-    Ok(Some(Authentication::ManagedPassword(
-        MailConnectionSettings {
-            transport: accounts::MailTransport::ImapSmtp,
-            imap_host: settings.imap_host.clone(),
-            imap_port: settings.imap_port,
-            imap_tls: settings.imap_tls,
-            smtp_host: settings.smtp_host.clone(),
-            smtp_port: settings.smtp_port,
-            smtp_starttls: settings.smtp_starttls,
-        },
-        account.username,
-        Password(password),
-    )))
 }

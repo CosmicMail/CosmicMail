@@ -3,15 +3,195 @@
 use accounts::{
     Provider, Service,
     ui::{
-        AccountRow, Form as AccountsForm, FormState, Labels, View as AccountsView, provider_label,
+        AccountRow, Form as AccountsForm, FormField, FormState, Labels, View as AccountsView,
+        provider_label,
     },
 };
-use cosmic::Element;
+use cosmic::iced::{Alignment, Length};
+use cosmic::{Element, theme, widget};
 use uuid::Uuid;
 
 use crate::fl;
 
 use super::{Accounts, Message};
+
+/// What the accounts drawer shows.
+pub enum Page {
+    /// The library's panel: adding an account, finishing a sign-in, or the
+    /// empty state when there are no accounts.
+    Library,
+    /// The list of accounts, each opening its own page.
+    Overview,
+    /// One account's own page.
+    Account(Uuid),
+}
+
+pub fn page(app: &Accounts) -> Page {
+    if app.auth.is_some() || app.adding_online || app.custom_form.is_some() {
+        return Page::Library;
+    }
+    if let Some(id) = app.open_account() {
+        return Page::Account(id);
+    }
+    if app.managed.is_empty() {
+        Page::Library
+    } else {
+        Page::Overview
+    }
+}
+
+/// The accounts list: one row per account, opening its page, and a button
+/// to add another.
+pub fn overview(app: &Accounts) -> Element<'_, Message> {
+    let spacing = theme::spacing();
+    let mut list = widget::column::with_capacity(app.managed.len()).spacing(spacing.space_xs);
+    for account in &app.managed {
+        let mut details = widget::column::with_capacity(2)
+            .push(widget::text::body(account.email_or_identity().to_owned()))
+            .push(widget::text::caption(provider_label(account.provider)));
+        if !account.enabled {
+            details = details.push(widget::text::caption(fl!("account-disabled")));
+        }
+        list = list.push(
+            widget::button::custom(
+                widget::row::with_capacity(3)
+                    .spacing(spacing.space_s)
+                    .align_y(Alignment::Center)
+                    .push(provider_icon(account.provider))
+                    .push(details.width(Length::Fill))
+                    .push(widget::icon::from_name("go-next-symbolic").size(16)),
+            )
+            .class(theme::Button::ListItem(theme::active().cosmic().corner_radii.radius_s))
+            .padding(spacing.space_s)
+            .width(Length::Fill)
+            .on_press(Message::OpenAccount(account.id)),
+        );
+    }
+    widget::column::with_capacity(2)
+        .spacing(spacing.space_m)
+        .push(list)
+        .push(
+            widget::button::standard(fl!("account-add"))
+                .leading_icon(widget::icon::from_name("list-add-symbolic"))
+                .on_press(Message::AddOnlineOpen),
+        )
+        .into()
+}
+
+/// The top of an account's page: a way back, the account, and whether
+/// Mail uses it.
+pub fn account_header(app: &Accounts, id: Uuid) -> Element<'_, Message> {
+    let spacing = theme::spacing();
+    let Some(account) = app.managed_account(id) else {
+        return widget::space::horizontal().width(Length::Shrink).into();
+    };
+    widget::column::with_capacity(2)
+        .spacing(spacing.space_s)
+        .push(
+            widget::button::text(fl!("accounts"))
+                .leading_icon(widget::icon::from_name("go-previous-symbolic"))
+                .on_press(Message::CloseAccount),
+        )
+        .push(
+            widget::row::with_capacity(3)
+                .spacing(spacing.space_s)
+                .align_y(Alignment::Center)
+                .push(provider_icon(account.provider))
+                .push(
+                    widget::column::with_capacity(2)
+                        .push(widget::text::title4(account.email_or_identity().to_owned()))
+                        .push(widget::text::caption(provider_label(account.provider)))
+                        .width(Length::Fill),
+                ),
+        )
+        .push(
+            widget::settings::section().add(
+                widget::settings::item::builder(fl!("account-enabled")).control(
+                    widget::toggler(account.enabled)
+                        .on_toggle(move |enabled| Message::ToggleLink(id, enabled)),
+                ),
+            ),
+        )
+        .into()
+}
+
+/// How the account connects: reconnecting a Google or Microsoft account,
+/// or editing a custom account's servers, username and password.
+pub fn account_connection(app: &Accounts, id: Uuid) -> Element<'_, Message> {
+    let Some(account) = app.managed_account(id) else {
+        return widget::space::horizontal().width(Length::Shrink).into();
+    };
+    let section = widget::settings::section().title(fl!("account-connection"));
+    let Some(form) = &app.edit_form else {
+        return section
+            .add(
+                widget::settings::item::builder(fl!("accounts-reconnect"))
+                    .description(fl!(
+                        "account-reconnect-description",
+                        provider = provider_label(account.provider)
+                    ))
+                    .control(
+                        widget::button::standard(fl!("accounts-reconnect"))
+                            .on_press_maybe((!app.busy).then_some(Message::Reconnect(id))),
+                    ),
+            )
+            .into();
+    };
+
+    let field = |label: String, value: &str, field: FormField| {
+        widget::settings::item::builder(label).flex_control(
+            widget::text_input("", value.to_owned())
+                .on_input(move |value| Message::EditFieldChanged(field, value))
+                .on_submit(|_| Message::SaveEdit),
+        )
+    };
+    section
+        .add(field(fl!("account-username"), &form.username, FormField::Username))
+        .add(
+            widget::settings::item::builder(fl!("accounts-password"))
+                .description(fl!("account-password-keep"))
+                .flex_control(
+                    widget::text_input::secure_input("", form.password.0.clone(), None, true)
+                        .on_input(|value| Message::EditFieldChanged(FormField::Password, value))
+                        .on_submit(|_| Message::SaveEdit),
+                ),
+        )
+        .add(field(fl!("account-imap-host"), &form.imap_host, FormField::ImapHost))
+        .add(field(fl!("account-imap-port"), &form.imap_port, FormField::ImapPort))
+        .add(field(fl!("account-smtp-host"), &form.smtp_host, FormField::SmtpHost))
+        .add(field(fl!("account-smtp-port"), &form.smtp_port, FormField::SmtpPort))
+        .add(
+            widget::settings::item::builder(fl!("account-starttls")).control(
+                widget::toggler(form.smtp_starttls).on_toggle(Message::EditStartTlsChanged),
+            ),
+        )
+        .add(
+            widget::row::with_capacity(1).push(widget::space::horizontal()).push(
+                widget::button::suggested(fl!("account-save-changes"))
+                    .on_press_maybe((!app.busy).then_some(Message::SaveEdit)),
+            ),
+        )
+        .into()
+}
+
+/// The button that removes an account from Mail.
+pub fn account_remove(app: &Accounts, id: Uuid) -> Element<'_, Message> {
+    widget::row::with_capacity(2)
+        .push(widget::space::horizontal())
+        .push(
+            widget::button::destructive(fl!("account-remove"))
+                .on_press_maybe((!app.busy).then_some(Message::RemoveOnline(id))),
+        )
+        .into()
+}
+
+fn provider_icon<'a>(provider: Provider) -> Element<'a, Message> {
+    let name = match provider {
+        Provider::Google | Provider::Microsoft => "goa-panel-symbolic",
+        _ => "mail-unread-symbolic",
+    };
+    widget::icon::from_name(name).size(28).into()
+}
 
 /// Mail's account page is the shared embedded Accounts panel. The provider
 /// picker contains Google, Microsoft, and the library's custom IMAP/SMTP form;

@@ -51,6 +51,51 @@ impl MailForm {
         }
     }
 
+    /// A form holding a saved custom IMAP/SMTP account's details, for
+    /// editing. The password is left empty: an empty password keeps the
+    /// saved one.
+    pub fn editing(account: &accounts::Account) -> Option<Self> {
+        let accounts::Endpoint::ImapSmtp(settings) = &account.endpoint else {
+            return None;
+        };
+        (account.provider == accounts::Provider::CustomImapSmtp).then(|| Self {
+            email: account.email_or_identity().to_owned(),
+            username: account.username.clone(),
+            imap_host: settings.imap_host.clone(),
+            imap_port: settings.imap_port.to_string(),
+            smtp_host: settings.smtp_host.clone(),
+            smtp_port: settings.smtp_port.to_string(),
+            smtp_starttls: settings.smtp_starttls,
+            password: Password::default(),
+        })
+    }
+
+    /// Checks an edited account: the username is required, and the password
+    /// is `None` when left empty, to keep the saved one.
+    pub fn validate_edit(
+        &self,
+    ) -> Result<(ImapSmtpSettings, String, Option<SecretString>), Error> {
+        let username = self.username.trim();
+        if username.is_empty() || username.contains(['\r', '\n', '\0']) {
+            return Err(Error::Username);
+        }
+        if self.password.0.contains(['\r', '\n', '\0']) {
+            return Err(Error::Password);
+        }
+        Ok((
+            ImapSmtpSettings {
+                imap_host: host(&self.imap_host).ok_or(Error::ImapSettings)?,
+                imap_port: port(&self.imap_port).ok_or(Error::ImapSettings)?,
+                imap_tls: true,
+                smtp_host: host(&self.smtp_host).ok_or(Error::SmtpSettings)?,
+                smtp_port: port(&self.smtp_port).ok_or(Error::SmtpSettings)?,
+                smtp_starttls: self.smtp_starttls,
+            },
+            username.to_owned(),
+            (!self.password.0.is_empty()).then(|| SecretString::new(self.password.0.clone())),
+        ))
+    }
+
     pub fn validate(&self) -> Result<(ImapSmtpSettings, String, SecretString), Error> {
         let email = self.email.trim();
         email.parse::<Address>().map_err(|_| Error::Email)?;
