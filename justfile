@@ -141,7 +141,7 @@ appimage:
     set -euo pipefail
     export ARCH=x86_64
     APPIMAGE=Mail-x86_64.AppImage
-    repository="${GITHUB_REPOSITORY:-KirkDiamond/cosmic-ext-mail}"
+    repository="${GITHUB_REPOSITORY:-KirkDiamond/CosmicMail}"
 
     if [[ "$(uname -sm)" != "Linux x86_64" ]]; then
         echo "AppImage packaging requires Linux x86_64." >&2

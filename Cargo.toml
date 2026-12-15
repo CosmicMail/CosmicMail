@@ -4,7 +4,7 @@ version = "0.2.1"
 edition = "2024"
 license = "GPL-3.0-only"
 description = "A mail client for the COSMIC desktop"
-repository = "https://github.com/KirkDiamond/cosmic-ext-mail"
+repository = "https://github.com/KirkDiamond/CosmicMail"
 
 [dependencies]
 accounts = { git = "https://github.com/cosmic-ext-orbit/cosmic-ext-accounts", features = ["mail", "libcosmic"] }
