@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>com.kirkdiamond.Mail</id>
+  <id>app.cosmicmail.Mail</id>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-3.0-only</project_license>
   <name>Mail</name>
@@ -9,10 +9,11 @@
     <p>Read, organize, and send email on the COSMIC desktop.</p>
   </description>
   <icon type="remote" width="64" height="64" scale="1">
-    https://github.com/KirkDiamond/CosmicMail/raw/main/resources/icons/hicolor/scalable/apps/icon.svg
+    https://github.com/CosmicMail/CosmicMail/raw/main/resources/icons/hicolor/scalable/apps/icon.svg
   </icon>
-  <url type="vcs-browser">https://github.com/KirkDiamond/CosmicMail</url>
-  <launchable type="desktop-id">com.kirkdiamond.Mail.desktop</launchable>
+  <url type="homepage">https://cosmicmail.app</url>
+  <url type="vcs-browser">https://github.com/CosmicMail/CosmicMail</url>
+  <launchable type="desktop-id">app.cosmicmail.Mail.desktop</launchable>
   <provides>
     <id>com.system76.CosmicApplication</id>
     <binaries>

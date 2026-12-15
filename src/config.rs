@@ -7,7 +7,7 @@ use cosmic::cosmic_config::{self, CosmicConfigEntry, cosmic_config_derive::Cosmi
 
 /// The application ID: names the desktop entry, config, data and cache
 /// directories, and is how the Secret portal identifies the app.
-pub const APP_ID: &str = "com.kirkdiamond.Mail";
+pub const APP_ID: &str = "app.cosmicmail.Mail";
 
 #[derive(Debug, Default, Clone, CosmicConfigEntry, Eq, PartialEq)]
 #[version = 1]

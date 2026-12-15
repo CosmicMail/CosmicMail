@@ -1,5 +1,5 @@
 {
-  "id": "com.kirkdiamond.Mail",
+  "id": "app.cosmicmail.Mail",
   "runtime": "org.freedesktop.Platform",
   "runtime-version": "26.08",
   "sdk": "org.freedesktop.Sdk",
@@ -32,9 +32,9 @@
         "rm -f cargo/vendor/mozjs_*/Cargo.lock",
         "cargo build --release --frozen",
         "install -Dm0755 target/release/cosmic-ext-mail /app/bin/cosmic-ext-mail",
-        "install -Dm0644 target/xdgen/app.desktop /app/share/applications/com.kirkdiamond.Mail.desktop",
-        "install -Dm0644 target/xdgen/app.metainfo.xml /app/share/metainfo/com.kirkdiamond.Mail.metainfo.xml",
-        "install -Dm0644 resources/icons/hicolor/scalable/apps/icon.svg /app/share/icons/hicolor/scalable/apps/com.kirkdiamond.Mail.svg"
+        "install -Dm0644 target/xdgen/app.desktop /app/share/applications/app.cosmicmail.Mail.desktop",
+        "install -Dm0644 target/xdgen/app.metainfo.xml /app/share/metainfo/app.cosmicmail.Mail.metainfo.xml",
+        "install -Dm0644 resources/icons/hicolor/scalable/apps/icon.svg /app/share/icons/hicolor/scalable/apps/app.cosmicmail.Mail.svg"
       ],
       "sources": [
         {
