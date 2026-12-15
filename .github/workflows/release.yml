@@ -1,4 +1,4 @@
-name: Release COSMIC Mail AppImage
+name: Release CosmicMail AppImage
 
 on:
   push:
@@ -44,7 +44,7 @@ jobs:
         shell: bash
         run: |
           sha256sum --check SHA256SUMS
-          assets=(Mail-x86_64.AppImage Mail-x86_64.AppImage.zsync SHA256SUMS)
+          assets=(CosmicMail-x86_64.AppImage CosmicMail-x86_64.AppImage.zsync SHA256SUMS)
           if draft=$(gh release view --json isDraft --jq .isDraft -- "$GITHUB_REF_NAME"); then
             gh release upload --clobber -- "$GITHUB_REF_NAME" "${assets[@]}"
             if [[ "$draft" == true ]]; then
