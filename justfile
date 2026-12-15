@@ -140,7 +140,7 @@ appimage:
     #!/usr/bin/env bash
     set -euo pipefail
     export ARCH=x86_64
-    APPIMAGE=Mail-x86_64.AppImage
+    APPIMAGE=CosmicMail-x86_64.AppImage
     repository="${GITHUB_REPOSITORY:-CosmicMail/CosmicMail}"
 
     if [[ "$(uname -sm)" != "Linux x86_64" ]]; then
