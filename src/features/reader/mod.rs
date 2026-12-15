@@ -40,6 +40,7 @@ pub struct Reader {
     attachments: Vec<Attachment>,
     attachment_source: Option<Arc<[u8]>>,
     forward_text: String,
+    addressed_to: Vec<String>,
     reply_address: Option<String>,
     message_id: Option<String>,
     open: bool,
@@ -63,6 +64,7 @@ impl Reader {
             attachments: Vec::new(),
             attachment_source: None,
             forward_text: String::new(),
+            addressed_to: Vec::new(),
             reply_address: None,
             message_id: None,
             open: false,
@@ -88,6 +90,7 @@ impl Reader {
         self.attachments.clear();
         self.attachment_source = None;
         self.forward_text.clear();
+        self.addressed_to.clear();
         self.reply_address = None;
         self.message_id = None;
         let Some(mail) = mail else {
@@ -129,6 +132,7 @@ impl Reader {
             self.reply_address = message.details.reply_address;
             self.message_id = message.details.message_id;
             self.forward_text = message.details.text;
+            self.addressed_to = message.details.addressed_to;
             self.recipients = message.recipients;
             self.attachments = message.attachments;
             self.attachment_source = message.attachment_source;
@@ -173,6 +177,10 @@ impl Reader {
 
     pub fn message_id(&self) -> Option<&str> {
         self.message_id.as_deref()
+    }
+
+    pub fn addressed_to(&self) -> &[String] {
+        &self.addressed_to
     }
 
     pub fn forward_text(&self) -> &str {

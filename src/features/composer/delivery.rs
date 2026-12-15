@@ -17,12 +17,15 @@ pub enum Error {
 }
 
 pub(super) async fn send(store: Store, draft: Draft, account: Account) -> Result<(), Error> {
+    // The account's own login sends the message; only the From header
+    // changes for a send-as address.
+    let from = draft.from.clone().unwrap_or_else(|| account.email.clone());
     if account.microsoft_graph {
         use crate::features::mailbox::graph::{GraphError, with_client};
 
         let id = account.id;
         let mime = tokio::task::spawn_blocking(move || {
-            build_message(&store, &draft, &account.email, true).map(|message| message.formatted())
+            build_message(&store, &draft, &from, true).map(|message| message.formatted())
         })
         .await
         .map_err(|_| Error::Uncertain)??;
@@ -51,7 +54,7 @@ pub(super) async fn send(store: Store, draft: Draft, account: Account) -> Result
         .await
         .map_err(Error::Account)?;
     tokio::task::spawn_blocking(move || {
-        let message = build(&store, &draft, &account.email)?;
+        let message = build(&store, &draft, &from)?;
         let transport = accounts::smtp_transport(&account, auth).map_err(Error::Account)?;
         deliver(&transport, &message)
     })

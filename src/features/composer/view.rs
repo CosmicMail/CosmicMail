@@ -47,24 +47,34 @@ impl Composer {
         let session = self.active.as_ref()?;
         let draft = &session.draft;
         let editable = session.editable();
-        let selected = accounts
+        let identities = self.identities(accounts);
+        let selected = identities.iter().position(|identity| {
+            Some(identity.account) == draft.account
+                && match &draft.from {
+                    Some(from) => identity.address.eq_ignore_ascii_case(from),
+                    None => identity.via.is_none(),
+                }
+        });
+        let labels: Vec<String> = identities
             .iter()
-            .position(|account| Some(account.id) == draft.account);
+            .map(|identity| match &identity.via {
+                Some(via) => fl!(
+                    "compose-from-alias",
+                    address = identity.address.as_str(),
+                    account = via.as_str()
+                ),
+                None => identity.address.clone(),
+            })
+            .collect();
         let from: Element<_> = if accounts.is_empty() {
             widget::text::caption(fl!("compose-no-accounts")).into()
         } else if editable {
-            widget::dropdown(
-                accounts
-                    .iter()
-                    .map(|account| account.email.clone())
-                    .collect::<Vec<_>>(),
-                selected,
-                Message::SetFrom,
-            )
-            .placeholder(fl!("compose-select-account"))
-            .into()
+            widget::dropdown(labels, selected, Message::SetFrom)
+                .placeholder(fl!("compose-select-account"))
+                .into()
         } else {
-            widget::text::body(selected.map_or("", |index| accounts[index].email.as_str())).into()
+            widget::text::body(selected.map_or_else(String::new, |index| labels[index].clone()))
+                .into()
         };
 
         let mut fields = widget::column::with_capacity(5)
