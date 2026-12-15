@@ -9,7 +9,7 @@ use native_tls::TlsConnector;
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
-use super::{Error, Password, online};
+use super::{Error, Password, logged, online};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -122,26 +122,39 @@ fn login_imap(account: &super::Account, auth: &Authentication) -> Result<Session
             (settings.imap_host.as_str(), settings.imap_port)
         }
     };
+    let server = format!("IMAP {host}:{port}");
     let mut addresses = (host, port)
         .to_socket_addrs()
-        .map_err(|_| Error::ImapConnect)?;
+        .map_err(logged(Error::ImapConnect, format!("{server}: DNS lookup")))?;
     let stream = addresses
-        .find_map(|addr| TcpStream::connect_timeout(&addr, TIMEOUT).ok())
-        .ok_or(Error::ImapConnect)?;
+        .find_map(|addr| {
+            TcpStream::connect_timeout(&addr, TIMEOUT)
+                .map_err(logged((), format!("{server}: connect to {addr}")))
+                .ok()
+        })
+        .ok_or_else(|| {
+            eprintln!("mail: {server}: no address could be reached");
+            Error::ImapConnect
+        })?;
     stream
         .set_read_timeout(Some(TIMEOUT))
-        .map_err(|_| Error::ImapConnect)?;
+        .map_err(logged(Error::ImapConnect, &server))?;
     stream
         .set_write_timeout(Some(TIMEOUT))
-        .map_err(|_| Error::ImapConnect)?;
+        .map_err(logged(Error::ImapConnect, &server))?;
 
     let tls = TlsConnector::builder()
         .min_protocol_version(Some(native_tls::Protocol::Tlsv12))
         .build()
-        .map_err(|_| Error::ImapConnect)?;
-    let stream = tls.connect(host, stream).map_err(|_| Error::ImapConnect)?;
+        .map_err(logged(Error::ImapConnect, format!("{server}: TLS setup")))?;
+    let stream = tls.connect(host, stream).map_err(logged(
+        Error::ImapConnect,
+        format!("{server}: TLS handshake"),
+    ))?;
     let mut client = imap::Client::new(stream);
-    client.read_greeting().map_err(|_| Error::ImapConnect)?;
+    client
+        .read_greeting()
+        .map_err(logged(Error::ImapConnect, format!("{server}: greeting")))?;
     match auth {
         Authentication::ManagedPassword(_, username, password) => {
             client.login(username, &password.0)
@@ -154,7 +167,7 @@ fn login_imap(account: &super::Account, auth: &Authentication) -> Result<Session
             )))),
         ),
     }
-    .map_err(|_| Error::ImapLogin)
+    .map_err(|(error, _)| logged(Error::ImapLogin, format!("{server}: login"))(error))
 }
 
 pub(in crate::features) fn smtp_transport(
@@ -174,7 +187,7 @@ pub(in crate::features) fn smtp_transport(
         SmtpTransport::relay(host)
     };
     let builder = builder
-        .map_err(|_| Error::SmtpConnect)?
+        .map_err(logged(Error::SmtpConnect, format!("SMTP {host}:{port}")))?
         .port(port)
         .timeout(Some(TIMEOUT));
     Ok(match auth {
