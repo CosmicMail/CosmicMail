@@ -1,74 +1,121 @@
 <div align="center">
-    <img src="resources/icons/hicolor/scalable/apps/icon.svg" width="250" alt="Mail app icon" />
-    <h1>Mail</h1>
-    <h3>Your inbox, in focus.</h3>
-    <p>A mail client for the COSMIC™ desktop</p>
+  <img src="resources/icons/hicolor/scalable/apps/icon.svg" width="160" alt="CosmicMail logo: an envelope with a golden planet ring" />
+  <h1>CosmicMail</h1>
+  <p><strong>A fast, private mail client for the COSMIC™ desktop.</strong></p>
+  <p>
+    <a href="https://cosmicmail.app">Website</a> ·
+    <a href="https://github.com/CosmicMail/CosmicMail/releases">Releases</a> ·
+    <a href="https://cosmicmail.app/privacy/">Privacy</a> ·
+    <a href="https://github.com/CosmicMail/CosmicMail/issues">Issues</a>
+  </p>
 </div>
 
-![color-schemes-light.png](https://github.com/user-attachments/assets/1db1920a-7ca1-4578-a048-2cada8baf749#gh-light-mode-only)
-![color-schemes-dark.png](https://github.com/user-attachments/assets/f944581e-dcd5-4322-833e-20656a0e2709#gh-dark-mode-only)
+---
 
-## Installation
+CosmicMail is a native mail client for [COSMIC](https://system76.com/cosmic), built in Rust with
+libcosmic. It connects straight to your mail provider. There are no CosmicMail servers in the
+middle, no tracking and no analytics, and your passwords are stored encrypted on your own device.
 
-A [justfile](./justfile) is included by default for the [casey/just][just] command runner.
+## Features
 
-- `just` builds the application with the default `just build-release` recipe
-- `just run` builds and runs the application
-- `just install` installs the project into the system
-- `just vendor` creates a vendored tarball
-- `just build-vendored` compiles with vendored dependencies from that tarball
-- `just check` runs clippy on the project to check for linter warnings
-- `just check-json` can be used by IDEs that support LSP
+- **Any IMAP account:** iCloud, Fastmail, your own server, or any provider with IMAP and SMTP.
+- **Google and Microsoft sign-in:** sign in through your browser, with no password stored for these accounts.
+- **Send-as addresses:** send from aliases and custom-domain addresses. Replies automatically use the address the mail was sent to.
+- **All your folders:** your own folders sync alongside Inbox, Drafts, Sent, Archive, Junk and Trash, nested as on the server.
+- **Threads, search and keyboard shortcuts** for moving through mail quickly.
+- **Background checks:** new-mail notifications keep coming while the window is closed.
+- **Private by default:** remote images stay blocked until you allow them, and sender photos from Gravatar are off unless you turn them on.
+- **Native to COSMIC:** follows your desktop's theme, accent colour and layout.
 
-## Mail accounts
+## Install
 
-Open **Settings → Mail accounts** to sign in with Google or Microsoft. The embedded `accounts`
-library owns the account records and encrypted credentials inside Mail; no separate Accounts
-installation, daemon, or consent app is required. Use **Reconnect** to refresh approval,
-**Remove** to delete an account and its credentials, and the toggle to pause or resume it.
+Pre-built AppImages will be published on the [Releases](https://github.com/CosmicMail/CosmicMail/releases)
+page. Until the first release, build from source.
 
-Mail ships with Google and Microsoft desktop OAuth registrations. To use a custom
-registration, set `ACCOUNTS_GOOGLE_MAIL_CLIENT_ID` or `ACCOUNTS_MICROSOFT_MAIL_CLIENT_ID`
-before launching Mail. Set `ACCOUNTS_MICROSOFT_MAIL_EXCHANGE_CLIENT_ID` if you use a separate
-registration for Exchange IMAP/SMTP. If a custom registration requires a secret, also set the
-matching `_CLIENT_SECRET`. Mail obtains separate tokens for Microsoft Graph and Exchange Online.
+### Build from source
 
-Sign-in fails entirely if secure storage is unavailable or locked; credentials are never stored
-in plaintext or kept only in memory. Accounts configured directly in Mail still use Mail's local
-account editor with their stored passwords.
+You need a recent Rust toolchain from [rustup](https://rustup.rs) and [just](https://github.com/casey/just).
+On Pop!_OS, Ubuntu or Debian, install the build dependencies with:
 
-## Background mail
+```sh
+sudo apt install just clang libclang-dev cmake m4 pkg-config libssl-dev \
+  libxkbcommon-dev libfontconfig-dev libfreetype-dev libharfbuzz-dev \
+  libwayland-dev libexpat1-dev libsqlite3-dev
+```
 
-After you open Mail, it checks for new Inbox messages even when its window is
-closed. Open Mail again to return to the same session, or choose **Menu → Quit
-Mail** to stop background checks. Open Mail once after signing in to start
-checks for that session.
+Then build and install:
 
-## Translators
+```sh
+git clone https://github.com/CosmicMail/CosmicMail.git
+cd CosmicMail
+just build-release
+sudo just install
+```
 
-[Fluent][fluent] is used for localization of the software. Fluent's translation files are found in the [i18n directory](./i18n). New translations may copy the [English (en) localization](./i18n/en) of the project, rename `en` to the desired [ISO 639-1 language code][iso-codes], and then translations can be provided for each [message identifier][fluent-guide]. If no translation is necessary, the message may be omitted.
+The first build takes a while, because it compiles the Servo engine used to display HTML mail.
 
-## Packaging
+| Command | What it does |
+| --- | --- |
+| `just` | Builds a release binary (same as `just build-release`) |
+| `just run` | Builds and runs CosmicMail, with full backtraces |
+| `sudo just install` | Installs the app, desktop entry, icon and metadata under `/usr` |
+| `sudo just uninstall` | Removes them again |
+| `just check` | Runs clippy with pedantic lints |
+| `just vendor` / `just build-vendored` | Vendors dependencies and builds offline, for packagers |
 
-If packaging for a Linux distribution, vendor dependencies locally with the `vendor` rule, and build with the vendored sources using the `build-vendored` rule. When installing files, use the `rootdir` and `prefix` variables to change installation paths.
+## Setting up accounts
+
+Open **Settings → Mail accounts** and choose a provider.
+
+- **Google and Microsoft:** sign in through your browser. CosmicMail receives its access tokens directly from Google or Microsoft.
+- **iCloud:** choose *Custom IMAP/SMTP account* and use an [app-specific password](https://support.apple.com/102654), not your Apple Account password.
+  - IMAP: `imap.mail.me.com`, port `993`
+  - SMTP: `smtp.mail.me.com`, port `587`, STARTTLS on
+  - Username: your full `@icloud.com` address
+- **Other providers:** choose *Custom IMAP/SMTP account* and enter the server details your provider gives you. IMAP must use TLS on connect (usually port 993).
+
+To send from aliases, open **Settings → Send-as addresses** and list extra addresses for each account,
+separated by commas. They then appear in the composer's **From** menu.
+
+Credentials are stored in an encrypted file. Its key is kept in your desktop's secret storage through
+the Secret portal, so sign-in stops working if that storage is locked. If an account won't connect,
+start CosmicMail from a terminal: lines starting with `mail:` say why.
+
+## Privacy
+
+CosmicMail talks only to your mail provider, to Google or Microsoft when you sign in with them, and to
+Gravatar if you turn on sender photos. Read the full [privacy policy](https://cosmicmail.app/privacy/).
+
+## Contributing
+
+Bug reports and pull requests are welcome on [GitHub](https://github.com/CosmicMail/CosmicMail/issues).
+For a faster edit-compile loop, use [rust-analyzer](https://rust-analyzer.github.io/), disable LTO in
+the release profile, and try the [mold](https://github.com/rui314/mold) linker and
+[sccache](https://github.com/mozilla/sccache).
+
+### Translations
+
+CosmicMail is translated with [Fluent](https://projectfluent.org/). Translation files live in
+[`i18n`](./i18n). To add a language, copy [`i18n/en`](./i18n/en) to a folder named with the language's
+[ISO 639-1 code](https://en.wikipedia.org/wiki/List_of_ISO_639-1_codes) and translate each
+[message](https://projectfluent.org/fluent/guide/hello.html). Messages you leave out fall back to English.
+
+### Packaging
+
+Vendor dependencies with `just vendor`, build with `just build-vendored`, and set `rootdir` and
+`prefix` when installing:
 
 ```sh
 just vendor
 just build-vendored
-just rootdir=debian/cosmic-ext-mail prefix=/usr install
+just rootdir=debian/cosmicmail prefix=/usr install
 ```
 
-It is recommended to build a source tarball with the vendored dependencies, which can typically be done by running `just vendor` on the host system before it enters the build environment.
+## Credits and license
 
-## Developers
+CosmicMail is a fork of [cosmic-ext-mail](https://github.com/cosmic-ext-orbit/cosmic-ext-mail) by
+Eduardo Flores, and builds on the [cosmic-ext-accounts](https://github.com/cosmic-ext-orbit/cosmic-ext-accounts)
+library. It is free software under the [GNU General Public License v3.0](./LICENSE).
 
-Developers should install [rustup][rustup] and configure their editor to use [rust-analyzer][rust-analyzer]. To improve compilation times, disable LTO in the release profile, install the [mold][mold] linker, and configure [sccache][sccache] for use with Rust. The [mold][mold] linker will only improve link times if LTO is disabled.
-
-[fluent]: https://projectfluent.org/
-[fluent-guide]: https://projectfluent.org/fluent/guide/hello.html
-[iso-codes]: https://en.wikipedia.org/wiki/List_of_ISO_639-1_codes
-[just]: https://github.com/casey/just
-[rustup]: https://rustup.rs/
-[rust-analyzer]: https://rust-analyzer.github.io/
-[mold]: https://github.com/rui314/mold
-[sccache]: https://github.com/mozilla/sccache
+COSMIC is a trademark of System76. CosmicMail is an independent project and is not affiliated with
+or endorsed by System76.
