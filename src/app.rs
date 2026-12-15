@@ -1297,6 +1297,13 @@ impl AppModel {
             reader::Message::CopyAddress(address) => {
                 return cosmic::iced::clipboard::write(address);
             }
+            reader::Message::OpenMailto(url) => {
+                let account = self.mailbox.selected().map(|mail| mail.id.account);
+                return self
+                    .composer
+                    .compose_mailto(&url, account, self.reader.addressed_to())
+                    .map(|message| Message::Composer(message).into());
+            }
             reader::Message::ComposeTo(address) => {
                 let account = self.mailbox.selected().map(|mail| mail.id.account);
                 return self

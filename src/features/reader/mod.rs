@@ -28,6 +28,8 @@ pub enum Message {
     Forward,
     CopyAddress(String),
     ComposeTo(String),
+    /// A `mailto:` link in the message body was clicked.
+    OpenMailto(String),
     Change(Change),
 }
 
