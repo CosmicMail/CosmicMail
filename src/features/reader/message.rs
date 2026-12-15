@@ -11,6 +11,9 @@ pub struct ComposeDetails {
     pub reply_address: Option<String>,
     pub message_id: Option<String>,
     pub text: String,
+    /// Every address the message was delivered to (To, Cc, Delivered-To and
+    /// X-Original-To), used to reply from the alias it was sent to.
+    pub addressed_to: Vec<String>,
 }
 
 impl ComposeDetails {
@@ -31,8 +34,34 @@ impl ComposeDetails {
             text: message
                 .and_then(|message| message.body_text(0))
                 .map_or_else(String::new, std::borrow::Cow::into_owned),
+            addressed_to: message.map_or_else(Vec::new, addressed_to),
         }
     }
+}
+
+fn addressed_to(message: &mail_parser::Message<'_>) -> Vec<String> {
+    let listed = [message.to(), message.cc()]
+        .into_iter()
+        .flatten()
+        .flat_map(|list| list.mailboxes())
+        .filter_map(|mailbox| mailbox.address())
+        .map(str::to_owned);
+    let headers = message.headers();
+    let delivered = ["Delivered-To", "X-Original-To"]
+        .into_iter()
+        .filter_map(|name| headers.value(name))
+        .filter_map(|value| {
+            value
+                .as_address()
+                .and_then(|list| list.first())
+                .and_then(|mailbox| mailbox.address())
+                .or_else(|| value.as_text())
+        })
+        .map(|value| value.trim().trim_matches(['<', '>']).to_owned());
+    listed
+        .chain(delivered)
+        .filter(|address| !address.is_empty())
+        .collect()
 }
 
 #[derive(Debug, Clone)]
@@ -65,5 +94,20 @@ impl PreparedMessage {
             attachment_source,
             body,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn addressed_to_collects_to_cc_and_delivery_headers() {
+        let raw = b"From: a@example.com\r\nTo: Me <me@icloud.com>\r\nCc: alias@icloud.com\r\nDelivered-To: other@icloud.com\r\nSubject: hi\r\n\r\nbody";
+        let details = ComposeDetails::parse(raw);
+        assert_eq!(
+            details.addressed_to,
+            ["me@icloud.com", "alias@icloud.com", "other@icloud.com"]
+        );
     }
 }

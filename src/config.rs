@@ -2,6 +2,8 @@
 
 use crate::fl;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use uuid::Uuid;
 
 use cosmic::cosmic_config::{self, CosmicConfigEntry, cosmic_config_derive::CosmicConfigEntry};
 
@@ -17,6 +19,9 @@ pub struct Config {
     pub show_recipient_pictures: bool,
     pub fetch_sender_photos: bool,
     pub message_actions: MessageActions,
+    /// Extra From addresses per account, beyond the account's own address,
+    /// such as iCloud aliases or custom-domain addresses.
+    pub send_as: BTreeMap<Uuid, Vec<String>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]

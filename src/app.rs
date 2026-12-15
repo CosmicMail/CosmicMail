@@ -89,6 +89,8 @@ pub enum Message {
     SetFetchSenderPhotos(bool),
     SenderPhoto(String, Option<cosmic::iced::widget::image::Handle>),
     SetMessageActions(usize),
+    SendAsInput(uuid::Uuid, String),
+    SendAsSave(uuid::Uuid),
     ConfigUpdated(Config),
 }
 
@@ -108,6 +110,8 @@ pub struct AppModel {
     permanent_delete: Option<mailbox::MailId>,
     search: Search,
     composer: Composer,
+    /// Unsaved send-as text per account, and whether it failed to validate.
+    send_as_inputs: std::collections::BTreeMap<uuid::Uuid, (String, bool)>,
     panes: pane_grid::State<Pane>,
     narrow: bool,
     compact_sidebar: bool,
@@ -152,6 +156,9 @@ impl cosmic::Application for AppModel {
             None => (Config::default(), true),
         };
 
+        let mut composer = Composer::default();
+        composer.set_send_as(config.send_as.clone());
+
         let mut app = Self {
             core,
             about: About::default()
@@ -188,7 +195,8 @@ impl cosmic::Application for AppModel {
             row_compose_request: None,
             permanent_delete: None,
             search: Search::new(),
-            composer: Composer::default(),
+            composer,
+            send_as_inputs: Default::default(),
             panes,
             narrow: false,
             compact_sidebar: false,
@@ -435,9 +443,13 @@ impl cosmic::Application for AppModel {
                             address,
                             details.message_id.as_deref(),
                             &details.text,
+                            &details.addressed_to,
                         )
                     }
-                    mailbox::ComposeAction::Forward => self.composer.forward(&mail, &details.text),
+                    mailbox::ComposeAction::Forward => {
+                        self.composer
+                            .forward(&mail, &details.text, &details.addressed_to)
+                    }
                 };
                 return task.map(|message| Message::Composer(message).into());
             }
@@ -571,6 +583,33 @@ impl cosmic::Application for AppModel {
                 };
                 self.config_error = result.is_err();
                 if !self.config_error {
+                    self.apply_config(config);
+                }
+            }
+            Message::SendAsInput(account, text) => {
+                self.send_as_inputs.insert(account, (text, false));
+            }
+            Message::SendAsSave(account) => {
+                let Some(handler) = &self.config_handler else {
+                    return Task::none();
+                };
+                let Some((text, invalid)) = self.send_as_inputs.get_mut(&account) else {
+                    return Task::none();
+                };
+                let Some(addresses) = parse_send_as(text) else {
+                    *invalid = true;
+                    return Task::none();
+                };
+                let mut send_as = self.config.send_as.clone();
+                if addresses.is_empty() {
+                    send_as.remove(&account);
+                } else {
+                    send_as.insert(account, addresses);
+                }
+                let mut config = self.config.clone();
+                self.config_error = config.set_send_as(handler, send_as).is_err();
+                if !self.config_error {
+                    self.send_as_inputs.remove(&account);
                     self.apply_config(config);
                 }
             }
@@ -856,14 +895,46 @@ impl AppModel {
                 ),
         );
 
-        widget::column::with_capacity(2)
+        let mut column = widget::column::with_capacity(3)
             .spacing(cosmic::theme::spacing().space_m)
             .push(preferences)
-            .push(accounts)
-            .into()
+            .push(accounts);
+        let usable = self.accounts.usable().unwrap_or_default();
+        if !usable.is_empty() {
+            let mut send_as = widget::settings::section()
+                .title(fl!("send-as"))
+                .add(widget::text::caption(fl!("send-as-description")));
+            for account in usable {
+                let (text, invalid) = match self.send_as_inputs.get(&account.id) {
+                    Some((text, invalid)) => (text.clone(), *invalid),
+                    None => (
+                        self.config
+                            .send_as
+                            .get(&account.id)
+                            .map(|addresses| addresses.join(", "))
+                            .unwrap_or_default(),
+                        false,
+                    ),
+                };
+                let id = account.id;
+                let mut input = widget::text_input("alias@example.com", text)
+                    .on_input(move |text| Message::SendAsInput(id, text));
+                if self.config_handler.is_some() {
+                    input = input.on_submit(move |_| Message::SendAsSave(id));
+                }
+                let mut item = widget::settings::item::builder(account.email.clone());
+                if invalid {
+                    item = item.description(fl!("send-as-invalid"));
+                }
+                send_as = send_as.add(item.flex_control(input));
+            }
+            column = column.push(send_as);
+        }
+        column.into()
     }
 
     fn apply_config(&mut self, config: Config) {
+        self.composer.set_send_as(config.send_as.clone());
         if self.config.load_remote_images != config.load_remote_images {
             self.reader.set_remote_images(config.load_remote_images);
         }
@@ -1188,6 +1259,7 @@ impl AppModel {
                             self.reader.reply_address(mail),
                             self.reader.message_id(),
                             self.reader.forward_text(),
+                            self.reader.addressed_to(),
                         )
                         .map(|message| Message::Composer(message).into());
                 }
@@ -1197,7 +1269,7 @@ impl AppModel {
                 if let Some(mail) = self.mailbox.selected() {
                     return self
                         .composer
-                        .forward(mail, self.reader.forward_text())
+                        .forward(mail, self.reader.forward_text(), self.reader.addressed_to())
                         .map(|message| Message::Composer(message).into());
                 }
             }
@@ -1341,5 +1413,40 @@ impl AppModel {
         self.toasts
             .push(widget::Toast::new(error))
             .map(cosmic::action::app)
+    }
+}
+
+/// Parses comma- or whitespace-separated send-as addresses, or `None` if any
+/// of them is not a valid email address.
+fn parse_send_as(text: &str) -> Option<Vec<String>> {
+    let mut addresses: Vec<String> = Vec::new();
+    for address in text
+        .split([',', ';', ' ', '\n'])
+        .map(str::trim)
+        .filter(|a| !a.is_empty())
+    {
+        address.parse::<lettre::Address>().ok()?;
+        if !addresses
+            .iter()
+            .any(|known| known.eq_ignore_ascii_case(address))
+        {
+            addresses.push(address.to_owned());
+        }
+    }
+    Some(addresses)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_send_as;
+
+    #[test]
+    fn send_as_addresses_are_split_deduplicated_and_validated() {
+        assert_eq!(
+            parse_send_as(" a@icloud.com, b@example.com;A@icloud.com \n"),
+            Some(vec!["a@icloud.com".into(), "b@example.com".into()])
+        );
+        assert_eq!(parse_send_as(""), Some(Vec::new()));
+        assert_eq!(parse_send_as("a@icloud.com, not-an-address"), None);
     }
 }

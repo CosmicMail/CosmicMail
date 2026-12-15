@@ -16,7 +16,7 @@ use cosmic::{
 };
 use lettre::message::Mailboxes;
 use serde::{Deserialize, Serialize};
-use std::{path::PathBuf, time::Duration};
+use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 use uuid::Uuid;
 
 use store::{ATTACHMENT_LIMIT, Store};
@@ -67,10 +67,48 @@ enum Delivery {
     Sent,
 }
 
+/// An address mail can be sent from: an account's own address, or one of
+/// the extra send-as addresses configured for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Identity {
+    pub account: Uuid,
+    pub address: String,
+    /// The account's own address, shown next to an alias.
+    pub via: Option<String>,
+}
+
+/// Lists each account's own address followed by its send-as addresses.
+pub fn identities(accounts: &[Account], send_as: &BTreeMap<Uuid, Vec<String>>) -> Vec<Identity> {
+    let mut identities = Vec::new();
+    for account in accounts {
+        identities.push(Identity {
+            account: account.id,
+            address: account.email.clone(),
+            via: None,
+        });
+        for alias in send_as.get(&account.id).into_iter().flatten() {
+            let duplicate = identities.iter().any(|identity| {
+                identity.account == account.id && identity.address.eq_ignore_ascii_case(alias)
+            });
+            if !duplicate {
+                identities.push(Identity {
+                    account: account.id,
+                    address: alias.clone(),
+                    via: Some(account.email.clone()),
+                });
+            }
+        }
+    }
+    identities
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 struct Draft {
     id: Uuid,
     account: Option<Uuid>,
+    /// The send-as address, or `None` for the account's own address.
+    #[serde(default)]
+    from: Option<String>,
     recipients: [Vec<String>; 3],
     inputs: [String; 3],
     subject: String,
@@ -86,6 +124,7 @@ impl Draft {
         Self {
             id: Uuid::new_v4(),
             account,
+            from: None,
             recipients: Default::default(),
             inputs: Default::default(),
             subject: String::new(),
@@ -174,6 +213,7 @@ impl Session {
 
 pub struct Composer {
     store: Option<Store>,
+    send_as: BTreeMap<Uuid, Vec<String>>,
     drafts: Vec<Draft>,
     storage_error: bool,
     active: Option<Session>,
@@ -186,6 +226,7 @@ impl Default for Composer {
         let (drafts, storage_error) = loaded.unwrap_or((Vec::new(), true));
         Self {
             store,
+            send_as: BTreeMap::new(),
             drafts: drafts
                 .into_iter()
                 .filter(|draft| draft.delivery != Delivery::Sent)
@@ -197,6 +238,24 @@ impl Default for Composer {
 }
 
 impl Composer {
+    pub fn set_send_as(&mut self, send_as: BTreeMap<Uuid, Vec<String>>) {
+        self.send_as = send_as;
+    }
+
+    fn identities(&self, accounts: &[Account]) -> Vec<Identity> {
+        identities(accounts, &self.send_as)
+    }
+
+    /// The send-as address of `account` that a message was delivered to, so
+    /// a reply or forward goes out from the same alias.
+    fn alias_for(&self, account: Uuid, addressed_to: &[String]) -> Option<String> {
+        self.send_as
+            .get(&account)?
+            .iter()
+            .find(|alias| addressed_to.iter().any(|to| to.eq_ignore_ascii_case(alias)))
+            .cloned()
+    }
+
     pub fn is_sending(&self) -> bool {
         self.active.as_ref().is_some_and(|session| session.sending)
     }
@@ -234,8 +293,10 @@ impl Composer {
         address: &str,
         reply_to: Option<&str>,
         text: &str,
+        addressed_to: &[String],
     ) -> Task<Message> {
         let mut draft = Draft::new(Some(mail.id.account));
+        draft.from = self.alias_for(mail.id.account, addressed_to);
         draft.inputs[0] = address.to_owned();
         draft.subject = if mail
             .subject
@@ -264,8 +325,9 @@ impl Composer {
         self.open(draft)
     }
 
-    pub fn forward(&mut self, mail: &Mail, text: &str) -> Task<Message> {
+    pub fn forward(&mut self, mail: &Mail, text: &str, addressed_to: &[String]) -> Task<Message> {
         let mut draft = Draft::new(Some(mail.id.account));
+        draft.from = self.alias_for(mail.id.account, addressed_to);
         draft.subject = fl!("forward-subject", subject = mail.subject.as_str());
         draft.body = fl!(
             "forwarded-message",
@@ -401,8 +463,10 @@ impl Composer {
                     }
                     _ if !session.editable() => (),
                     Message::SetFrom(index) => {
-                        if let Some(account) = accounts.get(index) {
-                            session.draft.account = Some(account.id);
+                        if let Some(identity) = identities(accounts, &self.send_as).get(index) {
+                            session.draft.account = Some(identity.account);
+                            session.draft.from =
+                                identity.via.is_some().then(|| identity.address.clone());
                             session.dirty = true;
                         }
                     }
@@ -522,6 +586,16 @@ impl Composer {
             session.status = Some(fl!("compose-select-account"));
             return Task::none();
         };
+        // A send-as address removed in Settings must not silently fall back
+        // to another address.
+        if let Some(from) = &session.draft.from
+            && !identities(std::slice::from_ref(&account), &self.send_as)
+                .iter()
+                .any(|identity| identity.address.eq_ignore_ascii_case(from))
+        {
+            session.status = Some(fl!("compose-select-account"));
+            return Task::none();
+        }
         let Some(store) = self.store.clone() else {
             session.status = Some(fl!("draft-storage-error"));
             return Task::none();
@@ -579,5 +653,72 @@ impl Composer {
             }
         }
         Task::none()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn account(email: &str) -> Account {
+        Account {
+            id: Uuid::new_v4(),
+            email: email.into(),
+            username: email.into(),
+            imap_host: String::new(),
+            imap_port: 993,
+            online: true,
+            microsoft_graph: false,
+        }
+    }
+
+    #[test]
+    fn identities_list_each_account_then_its_aliases_without_duplicates() {
+        let icloud = account("me@icloud.com");
+        let work = account("me@work.example");
+        let send_as = BTreeMap::from([(
+            icloud.id,
+            vec!["alias@icloud.com".into(), "ME@icloud.com".into()],
+        )]);
+        let list = identities(&[icloud.clone(), work.clone()], &send_as);
+        let addresses: Vec<_> = list.iter().map(|i| i.address.as_str()).collect();
+        assert_eq!(
+            addresses,
+            ["me@icloud.com", "alias@icloud.com", "me@work.example"]
+        );
+        assert_eq!(list[1].account, icloud.id);
+        assert_eq!(list[1].via.as_deref(), Some("me@icloud.com"));
+        assert!(list[2].via.is_none());
+    }
+
+    #[test]
+    fn replies_use_the_alias_the_message_was_sent_to() {
+        let id = Uuid::new_v4();
+        let mut composer = Composer {
+            store: None,
+            send_as: BTreeMap::from([(id, vec!["alias@icloud.com".into()])]),
+            drafts: Vec::new(),
+            storage_error: false,
+            active: None,
+        };
+        assert_eq!(
+            composer.alias_for(id, &["someone@else.com".into(), "Alias@iCloud.com".into()]),
+            Some("alias@icloud.com".into())
+        );
+        assert_eq!(composer.alias_for(id, &["me@icloud.com".into()]), None);
+        composer.send_as.clear();
+        assert_eq!(composer.alias_for(id, &["alias@icloud.com".into()]), None);
+    }
+
+    #[test]
+    fn drafts_saved_before_send_as_still_load() {
+        let json = serde_json::json!({
+            "id": Uuid::new_v4(), "account": null,
+            "recipients": [[], [], []], "inputs": ["", "", ""],
+            "subject": "", "body": "", "attachments": [], "reply_to": null,
+            "delivery": "Ready", "modified": 0
+        });
+        let draft: Draft = serde_json::from_value(json).unwrap();
+        assert!(draft.from.is_none());
     }
 }
