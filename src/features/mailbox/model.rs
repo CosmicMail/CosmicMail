@@ -8,8 +8,9 @@ use serde::{Deserialize, Serialize};
 use std::sync::{Arc, PoisonError, RwLock};
 use uuid::Uuid;
 
-/// A mailbox shown in the sidebar: one of the standard folders, which are
-/// combined across all accounts, or a custom folder of a single account.
+/// A kind of mailbox: one of the standard folders, which every account has,
+/// or a custom folder of a single account. The sidebar pairs it with an
+/// account (see `Place`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Folder {
     Inbox,

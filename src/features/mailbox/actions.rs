@@ -113,7 +113,7 @@ impl Mailbox {
             ChangeStart::Queued
         } else {
             self.pending_changes.push(PendingChange {
-                folder: self.folder,
+                folder: self.folder(),
                 original: original.clone(),
                 change,
                 queued: Vec::new(),
@@ -170,7 +170,7 @@ impl Mailbox {
         }
 
         let mut restored_selection = false;
-        if pending.folder == self.folder {
+        if pending.folder == self.folder() {
             let selection = self.selected().map(|mail| mail.id.clone());
             if let Some(index) = self.message_index(id) {
                 let mail = &mut self.contents.messages[index];
@@ -213,7 +213,7 @@ impl Mailbox {
             change.removes_message() && self.selected().is_some_and(|mail| mail.id == id);
         match self.begin_change(&id, change) {
             ChangeStart::Send => (
-                Self::send_change(accounts, self.folder, id, change),
+                Self::send_change(accounts, self.folder(), id, change),
                 closes_reader,
             ),
             ChangeStart::Queued => (Task::none(), closes_reader),
@@ -234,8 +234,8 @@ impl Mailbox {
         let task = if let Some(next) = completion.next {
             Self::send_change(accounts, folder, id, next)
         } else if error.is_none()
-            && (self.folder == folder
-                || matches!(change, Change::Move(destination) if self.folder == destination))
+            && (self.folder() == folder
+                || matches!(change, Change::Move(destination) if self.folder() == destination))
         {
             self.refresh_after_change(accounts)
         } else {

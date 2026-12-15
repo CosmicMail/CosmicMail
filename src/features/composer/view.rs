@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::{Composer, Delivery, Message, Session};
+use super::{Composer, Delivery, Draft, Message, Session};
 use crate::{features::accounts::Account, fl};
 use cosmic::{
     Element, Theme,
@@ -10,13 +10,20 @@ use cosmic::{
 use uuid::Uuid;
 
 impl Composer {
-    pub fn draft_count(&self) -> usize {
-        self.drafts.len()
-    }
-
-    pub fn draft_rows(&self) -> Vec<(Uuid, String)> {
+    /// Drafts shown in `account`'s Drafts folder: its own, plus drafts not
+    /// tied to an account, so those are never hidden.
+    fn drafts_for(&self, account: Option<Uuid>) -> impl Iterator<Item = &Draft> {
         self.drafts
             .iter()
+            .filter(move |draft| draft.account.is_none() || draft.account == account)
+    }
+
+    pub fn draft_count(&self, account: Option<Uuid>) -> usize {
+        self.drafts_for(account).count()
+    }
+
+    pub fn draft_rows(&self, account: Option<Uuid>) -> Vec<(Uuid, String)> {
+        self.drafts_for(account)
             .map(|draft| {
                 let label = if draft.subject.trim().is_empty() {
                     fl!("mail-no-subject")

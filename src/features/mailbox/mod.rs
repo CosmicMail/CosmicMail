@@ -45,13 +45,40 @@ pub enum Message {
     Changed(Folder, MailId, Change, Result<(), remote::Error>),
 }
 
-/// Marks an account's heading above its custom folders in the sidebar.
-struct AccountHeading;
+/// A folder of one account: what a sidebar entry opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Place {
+    pub account: uuid::Uuid,
+    pub folder: Folder,
+}
+
+/// A row of the sidebar, in display order.
+pub enum SidebarRow {
+    /// An account's address, heading its folders.
+    Account { email: String },
+    /// A folder; `id` is its entry in the navigation model.
+    Folder {
+        id: nav_bar::Id,
+        label: String,
+        icon: &'static str,
+        indent: u16,
+        active: bool,
+    },
+}
+
+enum Row {
+    Account(String),
+    Folder(nav_bar::Id),
+}
 
 pub struct Mailbox {
+    /// One entry per folder of every account. The sidebar is drawn from
+    /// `rows`; the model gives each folder an ID the app shell can select.
     nav: nav_bar::Model,
-    account_emails: std::collections::HashMap<uuid::Uuid, String>,
-    folder: Folder,
+    rows: Vec<Row>,
+    accounts: Vec<(uuid::Uuid, String)>,
+    custom_folders: Vec<CustomFolder>,
+    place: Option<Place>,
     sort_order: SortOrder,
     selected: Option<usize>,
     list_id: widget::Id,
@@ -125,22 +152,12 @@ pub enum Activity {
 
 impl Mailbox {
     pub fn new() -> Self {
-        let mut nav = nav_bar::Model::default();
-        for folder in Folder::ALL {
-            let item = nav
-                .insert()
-                .text(folder.label())
-                .icon(widget::icon::from_name(folder.icon()))
-                .data(folder);
-            if folder == Folder::Inbox {
-                item.activate();
-            }
-        }
-
         Self {
-            nav,
-            account_emails: Default::default(),
-            folder: Folder::Inbox,
+            nav: nav_bar::Model::default(),
+            rows: Vec::new(),
+            accounts: Vec::new(),
+            custom_folders: Vec::new(),
+            place: None,
             sort_order: SortOrder::default(),
             selected: None,
             list_id: widget::Id::unique(),
@@ -256,7 +273,19 @@ impl Mailbox {
                 self.status = Status::NoAccounts;
                 return cosmic::Task::none();
             }
-            Ok(accounts) => accounts.to_vec(),
+            Ok(accounts) => {
+                let account = self.place.map(|place| place.account);
+                let saved: Vec<_> = accounts
+                    .iter()
+                    .filter(|saved| Some(saved.id) == account)
+                    .cloned()
+                    .collect();
+                if saved.is_empty() {
+                    self.status = Status::NoAccounts;
+                    return cosmic::Task::none();
+                }
+                saved
+            }
             Err(error) => {
                 self.status = Status::SettingsError(error);
                 return cosmic::Task::none();
@@ -274,7 +303,7 @@ impl Mailbox {
         .chain(stream::once(async { None }));
         let cached = if show_cached {
             cosmic::Task::perform(
-                remote::cached(saved.clone(), self.folder),
+                remote::cached(saved.clone(), self.folder()),
                 move |contents| Message::Cached(request, contents),
             )
         } else {
@@ -282,7 +311,7 @@ impl Mailbox {
         };
         let sync = cosmic::Task::batch([
             cosmic::Task::perform(
-                remote::load(saved, self.folder, send, prefetch, true),
+                remote::load(saved, self.folder(), send, prefetch, true),
                 move |contents| Message::Loaded(request, contents),
             ),
             cosmic::Task::run(progress, move |event| Message::Download(request, event)),
@@ -332,7 +361,7 @@ impl Mailbox {
         for pending in self
             .pending_changes
             .iter()
-            .filter(|pending| pending.folder == self.folder)
+            .filter(|pending| pending.folder == self.folder())
         {
             pending.apply(&mut batch);
         }
@@ -365,7 +394,7 @@ impl Mailbox {
         for pending in self
             .pending_changes
             .iter()
-            .filter(|pending| pending.folder == self.folder)
+            .filter(|pending| pending.folder == self.folder())
         {
             pending.apply(&mut contents.messages);
         }
@@ -384,105 +413,137 @@ impl Mailbox {
         &self.nav
     }
 
+    /// The sidebar's rows: each account's address, then its folders.
+    pub fn sidebar(&self) -> Vec<SidebarRow> {
+        self.rows
+            .iter()
+            .filter_map(|row| match row {
+                Row::Account(email) => Some(SidebarRow::Account {
+                    email: email.clone(),
+                }),
+                Row::Folder(id) => {
+                    let place = self.nav.data::<Place>(*id)?;
+                    Some(SidebarRow::Folder {
+                        id: *id,
+                        label: self.nav.text(*id).unwrap_or_default().to_owned(),
+                        icon: place.folder.icon(),
+                        indent: self.nav.indent(*id).unwrap_or(0),
+                        active: self.place == Some(*place),
+                    })
+                }
+            })
+            .collect()
+    }
+
+    /// The sidebar entry of `folder` in the open account.
     pub fn folder_id(&self, folder: Folder) -> Option<nav_bar::Id> {
+        let place = Place {
+            account: self.place?.account,
+            folder,
+        };
         self.nav
             .iter()
-            .find(|&id| self.nav.data::<Folder>(id) == Some(&folder))
+            .find(|&id| self.nav.data::<Place>(id) == Some(&place))
     }
 
     pub fn select_folder(&mut self, id: nav_bar::Id) -> bool {
-        let Some(&folder) = self.nav.data::<Folder>(id) else {
+        let Some(&place) = self.nav.data::<Place>(id) else {
             return false;
         };
-        if folder == self.folder {
+        if Some(place) == self.place {
             return false;
         }
         self.nav.activate(id);
-        self.folder = folder;
+        self.place = Some(place);
         true
     }
 
-    /// Replaces the custom folders in the sidebar, grouped under a heading
-    /// per account. Returns whether the open custom folder disappeared, in
-    /// which case the Inbox is selected and the caller should reload.
-    pub fn set_custom_folders(&mut self, folders: Vec<CustomFolder>) -> bool {
-        let stale: Vec<_> = self
-            .nav
-            .iter()
-            .filter(|&id| {
-                self.nav.data::<AccountHeading>(id).is_some()
-                    || matches!(self.nav.data::<Folder>(id), Some(Folder::Custom(_)))
-            })
-            .collect();
-        for id in stale {
-            self.nav.remove(id);
-        }
-
-        let mut accounts: Vec<uuid::Uuid> = Vec::new();
-        for folder in &folders {
-            if !accounts.contains(&folder.account) {
-                accounts.push(folder.account);
-            }
-        }
-        let mut open_still_exists = !matches!(self.folder, Folder::Custom(_));
-        for account in accounts {
-            let mut heading = None;
-            for folder in folders.iter().filter(|folder| folder.account == account) {
-                if heading.is_none() {
-                    let email = self
-                        .account_emails
-                        .get(&account)
-                        .cloned()
-                        .unwrap_or_default();
-                    heading = Some(
-                        self.nav
-                            .insert()
-                            .text(email)
-                            .divider_above(true)
-                            .data(AccountHeading)
-                            .id(),
-                    );
-                    if let Some(id) = heading {
-                        self.nav.enable(id, false);
-                    }
-                }
-                let depth = folder.label.matches(" / ").count();
-                let leaf = folder.label.rsplit(" / ").next().unwrap_or(&folder.label);
-                let entry = Folder::Custom(folder.clone().intern());
-                let id = self
-                    .nav
-                    .insert()
-                    .text(leaf.to_owned())
-                    .icon(widget::icon::from_name(entry.icon()))
-                    .indent(1 + depth as u16)
-                    .data(entry)
-                    .id();
-                if entry == self.folder {
-                    open_still_exists = true;
-                    self.nav.activate(id);
-                }
-            }
-        }
-        if open_still_exists {
-            return false;
-        }
-        self.folder = Folder::Inbox;
-        if let Some(inbox) = self.folder_id(Folder::Inbox) {
-            self.nav.activate(inbox);
-        }
-        true
-    }
-
-    /// Records each account's address, for the custom folder headings.
-    pub fn set_account_emails(&mut self, accounts: &[crate::features::accounts::Account]) {
-        self.account_emails = accounts
+    /// Sets the accounts shown in the sidebar, in order. Returns whether the
+    /// open folder changed, in which case the caller should reload.
+    pub fn set_accounts(&mut self, accounts: &[crate::features::accounts::Account]) -> bool {
+        let accounts: Vec<_> = accounts
             .iter()
             .map(|account| (account.id, account.email.clone()))
             .collect();
+        if accounts == self.accounts {
+            return false;
+        }
+        self.accounts = accounts;
+        self.rebuild()
+    }
+
+    /// Sets the custom folders listed under each account. Returns whether
+    /// the open folder changed, in which case the caller should reload.
+    pub fn set_custom_folders(&mut self, folders: Vec<CustomFolder>) -> bool {
+        self.custom_folders = folders;
+        self.rebuild()
+    }
+
+    /// Rebuilds the sidebar: per account, its address, the standard folders
+    /// and its custom folders. Keeps the open folder when it still exists,
+    /// and otherwise opens the first account's Inbox.
+    fn rebuild(&mut self) -> bool {
+        self.nav.clear();
+        self.rows.clear();
+        let mut open = None;
+        for (account, email) in &self.accounts {
+            self.rows.push(Row::Account(email.clone()));
+            let custom = self
+                .custom_folders
+                .iter()
+                .filter(|folder| folder.account == *account)
+                .map(|folder| {
+                    let depth = folder.label.matches(" / ").count();
+                    let leaf = folder.label.rsplit(" / ").next().unwrap_or(&folder.label);
+                    (Folder::Custom(folder.clone().intern()), leaf.to_owned(), depth)
+                });
+            let standard = Folder::ALL
+                .into_iter()
+                .map(|folder| (folder, folder.label(), 0));
+            for (folder, label, depth) in standard.chain(custom) {
+                let place = Place {
+                    account: *account,
+                    folder,
+                };
+                let id = self
+                    .nav
+                    .insert()
+                    .text(label)
+                    .icon(widget::icon::from_name(folder.icon()))
+                    .indent(u16::try_from(depth).unwrap_or(u16::MAX))
+                    .data(place)
+                    .id();
+                self.rows.push(Row::Folder(id));
+                if Some(place) == self.place {
+                    open = Some(id);
+                }
+            }
+        }
+        let previous = self.place;
+        let open = open.or_else(|| {
+            let account = self.accounts.first()?.0;
+            self.nav.iter().find(|&id| {
+                self.nav.data::<Place>(id)
+                    == Some(&Place {
+                        account,
+                        folder: Folder::Inbox,
+                    })
+            })
+        });
+        self.place = open.and_then(|id| self.nav.data::<Place>(id).copied());
+        if let Some(id) = open {
+            self.nav.activate(id);
+        }
+        self.place != previous
     }
 
     pub fn folder(&self) -> Folder {
-        self.folder
+        self.place.map_or(Folder::Inbox, |place| place.folder)
+    }
+
+    /// The account whose folder is open.
+    pub fn account(&self) -> Option<uuid::Uuid> {
+        self.place.map(|place| place.account)
     }
 
     pub fn selected(&self) -> Option<&Mail> {
@@ -516,7 +577,7 @@ impl Mailbox {
             && self
                 .pending_changes
                 .iter()
-                .any(|pending| pending.removes_selection(self.folder))
+                .any(|pending| pending.removes_selection(self.folder()))
         {
             return None;
         }
@@ -547,7 +608,7 @@ impl Mailbox {
     }
 
     fn page_for(&self, drafts: usize, messages: usize) -> Page {
-        let drafts = if self.folder == Folder::Drafts {
+        let drafts = if self.folder() == Folder::Drafts {
             drafts
         } else {
             0
@@ -685,7 +746,7 @@ impl Mailbox {
         let Some(id) = rows.get(position).map(|row| row.index) else {
             return (self.selected, cosmic::Task::none());
         };
-        let drafts = if self.folder == Folder::Drafts {
+        let drafts = if self.folder() == Folder::Drafts {
             drafts
         } else {
             0
@@ -716,7 +777,110 @@ impl Mailbox {
 mod tests {
     use super::actions::ChangeStart;
     use super::*;
+    use crate::features::accounts::Account;
     use cosmic::iced::advanced::widget::{Tree, tree};
+
+    fn account(email: &str) -> Account {
+        Account {
+            id: uuid::Uuid::new_v4(),
+            email: email.into(),
+            username: email.into(),
+            imap_host: String::new(),
+            imap_port: 993,
+            online: true,
+            microsoft_graph: false,
+        }
+    }
+
+    /// The sidebar as text: account addresses as-is, folders as
+    /// "<indent spaces><label>", and the open folder marked with "*".
+    fn outline(mailbox: &Mailbox) -> Vec<String> {
+        mailbox
+            .sidebar()
+            .into_iter()
+            .map(|row| match row {
+                SidebarRow::Account { email } => email,
+                SidebarRow::Folder {
+                    label,
+                    indent,
+                    active,
+                    ..
+                } => format!(
+                    "{}{}{label}",
+                    if active { "*" } else { "" },
+                    " ".repeat(usize::from(indent))
+                ),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn sidebar_lists_each_accounts_folders_under_its_address() {
+        let work = account("work@example.com");
+        let home = account("home@example.com");
+        let mut mailbox = Mailbox::new();
+        assert!(mailbox.set_accounts(&[work.clone(), home.clone()]));
+        assert!(!mailbox.set_custom_folders(vec![
+            CustomFolder {
+                account: home.id,
+                path: "Projects".into(),
+                label: "Projects".into(),
+            },
+            CustomFolder {
+                account: home.id,
+                path: "Projects/2026".into(),
+                label: "Projects / 2026".into(),
+            },
+        ]));
+        let standard: Vec<String> = Folder::ALL.iter().map(|folder| folder.label()).collect();
+        let mut expected = vec!["work@example.com".to_owned(), format!("*{}", standard[0])];
+        expected.extend(standard[1..].iter().cloned());
+        expected.push("home@example.com".to_owned());
+        expected.extend(standard.iter().cloned());
+        expected.extend(["Projects".to_owned(), " 2026".to_owned()]);
+        assert_eq!(outline(&mailbox), expected);
+        assert_eq!(mailbox.account(), Some(work.id));
+        assert_eq!(mailbox.folder(), Folder::Inbox);
+    }
+
+    #[test]
+    fn sidebar_keeps_the_open_folder_and_falls_back_when_it_goes() {
+        let work = account("work@example.com");
+        let home = account("home@example.com");
+        let mut mailbox = Mailbox::new();
+        mailbox.set_accounts(&[work.clone(), home.clone()]);
+
+        // Open home's Sent, then go to its Trash with the folder shortcut.
+        let sent = mailbox
+            .nav
+            .iter()
+            .find(|&id| {
+                mailbox.nav.data::<Place>(id)
+                    == Some(&Place {
+                        account: home.id,
+                        folder: Folder::Sent,
+                    })
+            })
+            .unwrap();
+        assert!(mailbox.select_folder(sent));
+        assert!(!mailbox.select_folder(sent));
+        let trash = mailbox.folder_id(Folder::Trash).unwrap();
+        assert!(mailbox.select_folder(trash));
+        assert_eq!((mailbox.account(), mailbox.folder()), (Some(home.id), Folder::Trash));
+
+        // Listing the same accounts again keeps it open.
+        assert!(!mailbox.set_accounts(&[work.clone(), home.clone()]));
+        assert_eq!((mailbox.account(), mailbox.folder()), (Some(home.id), Folder::Trash));
+
+        // Removing that account opens the first remaining account's Inbox.
+        assert!(mailbox.set_accounts(std::slice::from_ref(&work)));
+        assert_eq!((mailbox.account(), mailbox.folder()), (Some(work.id), Folder::Inbox));
+
+        // With no accounts, nothing is open.
+        assert!(mailbox.set_accounts(&[]));
+        assert_eq!(mailbox.account(), None);
+        assert!(mailbox.sidebar().is_empty());
+    }
 
     fn mail(uid: u32, subject: &str) -> Mail {
         Mail {
@@ -831,7 +995,10 @@ mod tests {
     #[test]
     fn permanent_delete_removes_only_the_target_and_rolls_back_on_failure() {
         let mut mailbox = Mailbox::new();
-        mailbox.folder = Folder::Trash;
+        mailbox.place = Some(Place {
+            account: uuid::Uuid::nil(),
+            folder: Folder::Trash,
+        });
         let target = mail(1, "Delete this");
         let other = mail(2, "Keep this");
         mailbox.contents.messages = vec![target.clone(), other.clone()];
@@ -1034,7 +1201,10 @@ mod tests {
     #[test]
     fn local_drafts_and_server_messages_share_the_page_limit() {
         let mut mailbox = Mailbox::new();
-        mailbox.folder = Folder::Drafts;
+        mailbox.place = Some(Place {
+            account: uuid::Uuid::nil(),
+            folder: Folder::Drafts,
+        });
         mailbox.status = Status::Loaded;
         mailbox.contents.messages = vec![mail(1, "Server draft")];
         let drafts = MESSAGES_PER_PAGE + 1;
