@@ -181,6 +181,19 @@ pub(super) async fn add_imap_smtp(
         .map_err(Error::from)
 }
 
+pub(super) async fn update_imap_smtp(
+    id: Uuid,
+    settings: ImapSmtpSettings,
+    username: String,
+    password: Option<SecretString>,
+) -> Result<ManagedAccount, Error> {
+    manager()
+        .await?
+        .update_imap_smtp_account(id, settings, username, password)
+        .await
+        .map_err(Error::from)
+}
+
 pub(super) async fn reconnect(id: Uuid) -> Result<AuthRequest, Error> {
     manager().await?.reconnect(id).await.map_err(Error::from)
 }

@@ -17,7 +17,7 @@ pub(super) use connection::{authentication, smtp_transport, with_imap, with_imap
 use model::MailForm;
 pub use model::{Account, Password};
 pub(crate) use online::{changes, enabled_ids, graph_token};
-pub use view::view;
+pub use view::{Page, account_connection, account_header, account_remove, overview, page, view};
 
 #[derive(Clone, Copy, Debug)]
 pub enum Error {
@@ -130,6 +130,14 @@ pub enum Message {
     RemovedOnline(Result<(), Error>),
     ToggleFinished(Result<(Uuid, bool), Error>),
     ToggleLink(Uuid, bool),
+    /// Shows one account's own settings page.
+    OpenAccount(Uuid),
+    /// Returns from an account's page to the list of accounts.
+    CloseAccount,
+    EditFieldChanged(FormField, String),
+    EditStartTlsChanged(bool),
+    SaveEdit,
+    EditSaved(Result<accounts::Account, Error>),
     /// Account alerts are delivered by the host application's toaster.
     Notify(String),
 }
@@ -149,6 +157,10 @@ pub struct Accounts {
     adding_online: bool,
     custom_form: Option<MailForm>,
     busy: bool,
+    /// The account whose own page is shown, if any.
+    open: Option<Uuid>,
+    /// Unsaved changes to the open custom IMAP/SMTP account.
+    edit_form: Option<MailForm>,
 }
 
 impl Accounts {
@@ -162,7 +174,19 @@ impl Accounts {
             adding_online: false,
             custom_form: None,
             busy: false,
+            open: None,
+            edit_form: None,
         }
+    }
+
+    /// The account whose own page is shown, if it still exists.
+    pub fn open_account(&self) -> Option<Uuid> {
+        self.open
+            .filter(|id| self.managed.iter().any(|account| account.id == *id))
+    }
+
+    fn managed_account(&self, id: Uuid) -> Option<&accounts::Account> {
+        self.managed.iter().find(|account| account.id == id)
     }
 
     /// Accounts Mail may actually use. Every account lives in the app's
@@ -363,7 +387,11 @@ impl Accounts {
             Message::RemovedOnline(result) => {
                 self.busy = false;
                 let message = match result {
-                    Ok(()) => fl!("account-remove-success"),
+                    Ok(()) => {
+                        self.open = None;
+                        self.edit_form = None;
+                        fl!("account-remove-success")
+                    }
                     Err(error) => error.text(),
                 };
                 return Task::batch([
@@ -379,6 +407,68 @@ impl Accounts {
                     Err(error) => tasks.push(notify(error.text())),
                 }
                 return Task::batch(tasks);
+            }
+            Message::OpenAccount(id) => {
+                self.open = Some(id);
+                self.edit_form = self.managed_account(id).and_then(MailForm::editing);
+                return Task::none();
+            }
+            Message::CloseAccount => {
+                self.open = None;
+                self.edit_form = None;
+                return Task::none();
+            }
+            Message::EditFieldChanged(field, value) => {
+                if let Some(form) = &mut self.edit_form {
+                    match field {
+                        FormField::Username => form.username = value,
+                        FormField::ImapHost => form.imap_host = value,
+                        FormField::ImapPort => form.imap_port = value,
+                        FormField::SmtpHost => form.smtp_host = value,
+                        FormField::SmtpPort => form.smtp_port = value,
+                        FormField::Password => form.password = Password(value),
+                        _ => {}
+                    }
+                }
+                return Task::none();
+            }
+            Message::EditStartTlsChanged(enabled) => {
+                if let Some(form) = &mut self.edit_form {
+                    let default = if form.smtp_starttls { "587" } else { "465" };
+                    if form.smtp_port == default {
+                        form.smtp_port = if enabled { "587" } else { "465" }.into();
+                    }
+                    form.smtp_starttls = enabled;
+                }
+                return Task::none();
+            }
+            Message::SaveEdit if !self.busy => {
+                let (Some(id), Some(form)) = (self.open, &self.edit_form) else {
+                    return Task::none();
+                };
+                let (settings, username, password) = match form.validate_edit() {
+                    Ok(validated) => validated,
+                    Err(error) => return notify(error.text()),
+                };
+                self.busy = true;
+                return Task::perform(
+                    online::update_imap_smtp(id, settings, username, password),
+                    Message::EditSaved,
+                );
+            }
+            Message::EditSaved(result) => {
+                self.busy = false;
+                let alert = match result {
+                    Ok(account) => {
+                        self.edit_form = MailForm::editing(&account);
+                        fl!("account-save-success")
+                    }
+                    Err(error) => error.text(),
+                };
+                return Task::batch([
+                    Task::perform(online::managed(), Message::Discovered),
+                    notify(alert),
+                ]);
             }
             Message::AddProvider(provider) if !self.busy => {
                 self.busy = true;

@@ -39,6 +39,8 @@ pub enum ContextPage {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MenuAction {
     Open(ContextPage),
+    /// Opens one account's settings page.
+    AccountSettings(uuid::Uuid),
     Quit,
 }
 
@@ -48,6 +50,7 @@ impl menu::Action for MenuAction {
     fn message(&self) -> Message {
         match self {
             Self::Open(page) => Message::ToggleContextPage(*page),
+            Self::AccountSettings(id) => Message::OpenAccountSettings(*id),
             Self::Quit => Message::ExitRequested,
         }
     }
@@ -65,6 +68,7 @@ pub enum Message {
     CloseToast(widget::ToastId),
     ResolvePermanentDelete(bool),
     MenuSurface(cosmic::surface::Action<Message>),
+    OpenAccountSettings(uuid::Uuid),
     RowComposeLoaded {
         request: uuid::Uuid,
         action: mailbox::ComposeAction,
@@ -277,10 +281,9 @@ impl cosmic::Application for AppModel {
                 context_drawer::context_drawer(self.settings(), Message::CloseContext)
                     .title(fl!("settings"))
             }
-            ContextPage::Accounts => context_drawer::context_drawer(
-                accounts::view(&self.accounts).map(Message::Accounts),
-                Message::CloseContext,
-            )
+            ContextPage::Accounts => {
+                context_drawer::context_drawer(self.accounts_page(), Message::CloseContext)
+            }
             .title(fl!("accounts")),
             ContextPage::Shortcuts => {
                 context_drawer::context_drawer(shortcuts::view(), Message::CloseContext)
@@ -496,6 +499,13 @@ impl cosmic::Application for AppModel {
                 ) {
                     self.row_compose_request = None;
                 }
+                // A new message is sent from the account open in the sidebar.
+                let message = match message {
+                    composer::Message::Open => {
+                        composer::Message::OpenFrom(self.mailbox.account())
+                    }
+                    message => message,
+                };
                 return self
                     .composer
                     .update(message, &self.accounts.usable().unwrap_or_default())
@@ -507,8 +517,19 @@ impl cosmic::Application for AppModel {
                 self.context_page = page;
                 self.set_show_context(show);
                 if show && page == ContextPage::Accounts {
+                    // The app menu opens the list of accounts, not the page
+                    // of whichever account was open last.
+                    let _ = self.accounts.update(accounts::Message::CloseAccount);
                     return self.update(Message::Accounts(accounts::Message::Discover));
                 }
+            }
+            Message::OpenAccountSettings(id) => {
+                self.context_page = ContextPage::Accounts;
+                self.set_show_context(true);
+                return Task::batch([
+                    self.update(Message::Accounts(accounts::Message::OpenAccount(id))),
+                    self.update(Message::Accounts(accounts::Message::Discover)),
+                ]);
             }
             Message::WindowFocused(id) => {
                 if self.core.main_window_is(id)
@@ -930,42 +951,66 @@ impl AppModel {
                 ),
         );
 
-        let mut column = widget::column::with_capacity(3)
+        widget::column::with_capacity(2)
             .spacing(cosmic::theme::spacing().space_m)
             .push(preferences)
-            .push(accounts);
-        let usable = self.accounts.usable().unwrap_or_default();
-        if !usable.is_empty() {
-            let mut send_as = widget::settings::section()
-                .title(fl!("send-as"))
-                .add(widget::text::caption(fl!("send-as-description")));
-            for account in usable {
-                let (text, invalid) = match self.send_as_inputs.get(&account.id) {
-                    Some((text, invalid)) => (text.clone(), *invalid),
-                    None => (
-                        self.config
-                            .send_as
-                            .get(&account.id)
-                            .map(|addresses| addresses.join(", "))
-                            .unwrap_or_default(),
-                        false,
-                    ),
-                };
-                let id = account.id;
-                let mut input = widget::text_input("alias@example.com", text)
-                    .on_input(move |text| Message::SendAsInput(id, text));
-                if self.config_handler.is_some() {
-                    input = input.on_submit(move |_| Message::SendAsSave(id));
-                }
-                let mut item = widget::settings::item::builder(account.email.clone());
-                if invalid {
-                    item = item.description(fl!("send-as-invalid"));
-                }
-                send_as = send_as.add(item.flex_control(input));
-            }
-            column = column.push(send_as);
+            .push(accounts)
+            .into()
+    }
+
+    /// The accounts drawer: the account list, one account's page, or the
+    /// library's panel for adding an account or finishing a sign-in.
+    fn accounts_page(&self) -> Element<'_, Message> {
+        match accounts::page(&self.accounts) {
+            accounts::Page::Library => accounts::view(&self.accounts).map(Message::Accounts),
+            accounts::Page::Overview => accounts::overview(&self.accounts).map(Message::Accounts),
+            accounts::Page::Account(id) => widget::column::with_capacity(4)
+                .spacing(cosmic::theme::spacing().space_m)
+                .push(accounts::account_header(&self.accounts, id).map(Message::Accounts))
+                .push(self.send_as_section(id))
+                .push(accounts::account_connection(&self.accounts, id).map(Message::Accounts))
+                .push(accounts::account_remove(&self.accounts, id).map(Message::Accounts))
+                .into(),
         }
-        column.into()
+    }
+
+    /// The extra From addresses of one account.
+    fn send_as_section(&self, id: uuid::Uuid) -> Element<'_, Message> {
+        let (text, invalid) = match self.send_as_inputs.get(&id) {
+            Some((text, invalid)) => (text.clone(), *invalid),
+            None => (
+                self.config
+                    .send_as
+                    .get(&id)
+                    .map(|addresses| addresses.join(", "))
+                    .unwrap_or_default(),
+                false,
+            ),
+        };
+        let saving = self.config_handler.is_some();
+        let mut input = widget::text_input("alias@example.com", text)
+            .on_input(move |text| Message::SendAsInput(id, text));
+        if saving {
+            input = input.on_submit(move |_| Message::SendAsSave(id));
+        }
+        let mut item = widget::settings::item::builder(fl!("send-as-addresses"))
+            .description(fl!("send-as-description"));
+        if invalid {
+            item = item.description(fl!("send-as-invalid"));
+        }
+        let changed = self.send_as_inputs.contains_key(&id);
+        widget::settings::section()
+            .title(fl!("send-as"))
+            .add(item.flex_control(input))
+            .add(
+                widget::row::with_capacity(2)
+                    .push(widget::space::horizontal())
+                    .push(
+                        widget::button::standard(fl!("account-save-changes"))
+                            .on_press_maybe((saving && changed).then_some(Message::SendAsSave(id))),
+                    ),
+            )
+            .into()
     }
 
     fn apply_config(&mut self, config: Config) {

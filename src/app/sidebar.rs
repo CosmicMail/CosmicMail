@@ -29,7 +29,7 @@ pub fn view(
     let mut column = widget::column::with_capacity(rows.len() * 2).spacing(spacing.space_xxs);
     for (index, row) in rows.into_iter().enumerate() {
         match row {
-            SidebarRow::Account { email, .. } => {
+            SidebarRow::Account { id, email } => {
                 if index > 0 {
                     column = column.push(
                         widget::container(widget::divider::horizontal::default())
@@ -39,7 +39,7 @@ pub fn view(
                 column = column.push(
                     widget::row::with_capacity(2)
                         .push(widget::text::heading(email).width(Length::Fill))
-                        .push(account_menu(window_id).map(cosmic::Action::App))
+                        .push(account_menu(id, window_id).map(cosmic::Action::App))
                         .align_y(Alignment::Center)
                         .spacing(spacing.space_xxs)
                         .padding([0, 0, 0, spacing.space_s]),
@@ -86,7 +86,7 @@ pub fn view(
 
 /// The "⋯" button at the end of an account's row and its menu. The menu is a
 /// placeholder for account-specific actions such as email rules.
-fn account_menu(window_id: Option<window::Id>) -> Element<'static, Message> {
+fn account_menu(account: uuid::Uuid, window_id: Option<window::Id>) -> Element<'static, Message> {
     menu::bar(vec![menu::Tree::with_children(
         Element::from(widget::tooltip(
             widget::button::icon(widget::icon::from_name("view-more-symbolic"))
@@ -107,7 +107,7 @@ fn account_menu(window_id: Option<window::Id>) -> Element<'static, Message> {
                 menu::Item::Button(
                     fl!("account-menu-settings"),
                     None,
-                    MenuAction::Open(ContextPage::Accounts),
+                    MenuAction::AccountSettings(account),
                 ),
             ],
         ),

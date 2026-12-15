@@ -54,35 +54,49 @@ impl Composer {
         let session = self.active.as_ref()?;
         let draft = &session.draft;
         let editable = session.editable();
-        let identities = self.identities(accounts);
-        let selected = identities.iter().position(|identity| {
-            Some(identity.account) == draft.account
-                && match &draft.from {
-                    Some(from) => identity.address.eq_ignore_ascii_case(from),
-                    None => identity.via.is_none(),
-                }
-        });
-        let labels: Vec<String> = identities
-            .iter()
-            .map(|identity| match &identity.via {
-                Some(via) => fl!(
-                    "compose-from-alias",
-                    address = identity.address.as_str(),
-                    account = via.as_str()
-                ),
-                None => identity.address.clone(),
-            })
-            .collect();
-        let from: Element<_> = if accounts.is_empty() {
+        let account_index = draft
+            .account
+            .and_then(|id| accounts.iter().position(|account| account.id == id));
+        let account_labels: Vec<String> =
+            accounts.iter().map(|account| account.email.clone()).collect();
+        let account: Element<_> = if accounts.is_empty() {
             widget::text::caption(fl!("compose-no-accounts")).into()
-        } else if editable {
-            widget::dropdown(labels, selected, Message::SetFrom)
+        } else if editable && accounts.len() > 1 {
+            widget::dropdown(account_labels, account_index, Message::SetAccount)
                 .placeholder(fl!("compose-select-account"))
                 .into()
         } else {
-            widget::text::body(selected.map_or_else(String::new, |index| labels[index].clone()))
-                .into()
+            widget::text::body(
+                account_index.map_or_else(String::new, |index| account_labels[index].clone()),
+            )
+            .into()
         };
+
+        // The From address, shown only when the sending account has aliases.
+        let addresses = account_index
+            .map(|index| super::addresses(&accounts[index], &self.send_as))
+            .unwrap_or_default();
+        let from = (addresses.len() > 1).then(|| {
+            let selected = match &draft.from {
+                Some(from) => addresses
+                    .iter()
+                    .position(|address| address.eq_ignore_ascii_case(from)),
+                None => Some(0),
+            };
+            let control: Element<_> = if editable {
+                widget::dropdown(addresses.clone(), selected, Message::SetFrom).into()
+            } else {
+                widget::text::body(
+                    selected.map_or_else(String::new, |index| addresses[index].clone()),
+                )
+                .into()
+            };
+            widget::row::with_capacity(2)
+                .spacing(8)
+                .align_y(Alignment::Center)
+                .push(widget::text::body(fl!("compose-from")))
+                .push(control)
+        });
 
         let mut fields = widget::column::with_capacity(5)
             .spacing(6)
@@ -90,8 +104,8 @@ impl Composer {
                 widget::row::with_capacity(4)
                     .spacing(8)
                     .align_y(Alignment::Center)
-                    .push(widget::text::body(fl!("compose-from")))
-                    .push(from)
+                    .push(widget::text::body(fl!("compose-account")))
+                    .push(account)
                     .push(widget::space::horizontal())
                     .push(
                         widget::button::text(if session.extra_recipients {
@@ -102,6 +116,7 @@ impl Composer {
                         .on_press_maybe(editable.then_some(Message::ToggleRecipients)),
                     ),
             )
+            .push_maybe(from)
             .push(address_field(session, 0, fl!("recipient")));
         if session.extra_recipients {
             fields = fields
