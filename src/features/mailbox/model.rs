@@ -19,17 +19,34 @@ pub enum Folder {
     Archive,
     Junk,
     Trash,
+    /// Every starred message of an account, from all its folders except
+    /// Spam and Trash. A view: the messages stay in their own folders.
+    Starred,
     Custom(CustomId),
 }
 
 /// A server folder that is not one of the standard folders.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct CustomFolder {
     pub account: Uuid,
     /// The server's folder name, used to select it.
     pub path: String,
     /// The folder's path for display, with " / " between levels.
     pub label: String,
+    /// Whether the folder may be deleted, and if not, why.
+    pub removal: Removal,
+}
+
+/// Whether a folder may be deleted from the sidebar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Removal {
+    Allowed,
+    /// It has subfolders, which deleting it could take along or orphan.
+    HasSubfolders,
+    /// A standard folder, the Starred view, or one the server marks as
+    /// special, such as Gmail's All Mail.
+    #[default]
+    Protected,
 }
 
 /// A handle to a [`CustomFolder`], so [`Folder`] stays `Copy` like the
@@ -50,7 +67,7 @@ impl CustomFolder {
             .position(|known| known.account == self.account && known.path == self.path)
         {
             Some(index) => {
-                if folders[index].label != self.label {
+                if *folders[index] != self {
                     folders[index] = Arc::new(self);
                 }
                 index
@@ -83,10 +100,24 @@ impl Folder {
         Self::Trash,
     ];
 
+    /// The standard folders in the order the sidebar lists them.
+    pub const SIDEBAR: [Self; 7] = [
+        Self::Inbox,
+        Self::Starred,
+        Self::Drafts,
+        Self::Sent,
+        Self::Archive,
+        Self::Junk,
+        Self::Trash,
+    ];
+
     /// Whether the sidebar shows this folder's unread count. Unread mail in
     /// Drafts, Sent and Trash rarely needs attention, so those show none.
     pub fn shows_unread(self) -> bool {
-        matches!(self, Self::Inbox | Self::Archive | Self::Junk | Self::Custom(_))
+        matches!(
+            self,
+            Self::Inbox | Self::Archive | Self::Junk | Self::Custom(_)
+        )
     }
 
     pub fn label(self) -> String {
@@ -97,6 +128,7 @@ impl Folder {
             Self::Archive => fl!("archive-folder"),
             Self::Junk => fl!("junk-folder"),
             Self::Trash => fl!("trash-folder"),
+            Self::Starred => fl!("starred-folder"),
             Self::Custom(id) => id.get().label.clone(),
         }
     }
@@ -109,6 +141,7 @@ impl Folder {
             Self::Archive => "mail-archive-symbolic",
             Self::Junk => "mail-mark-junk-symbolic",
             Self::Trash => "user-trash-symbolic",
+            Self::Starred => "starred-symbolic",
             Self::Custom(_) => "folder-symbolic",
         }
     }
@@ -237,4 +270,17 @@ impl Mail {
         let text = format!("{} {} {}", self.sender, self.address, self.subject).to_lowercase();
         words.all(|word| text.contains(&word.to_lowercase()))
     }
+}
+
+/// Drops later copies of a message that appears more than once, as mail
+/// with several Gmail labels does in the Starred view. Copies are matched
+/// by their Message-ID; messages without one are all kept.
+pub fn dedupe_by_message_id(messages: &mut Vec<Mail>) {
+    let mut seen = std::collections::HashSet::new();
+    messages.retain(|mail| {
+        mail.thread
+            .as_ref()
+            .and_then(|thread| thread.message_id.clone())
+            .is_none_or(|id| seen.insert(id))
+    });
 }

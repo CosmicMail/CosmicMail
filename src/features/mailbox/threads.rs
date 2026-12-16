@@ -10,6 +10,9 @@ pub struct Filter<'a> {
     pub query: &'a str,
     /// Only unread messages.
     pub unread_only: bool,
+    /// Only starred messages: the Starred view, where unstarring a message
+    /// removes it at once.
+    pub starred_only: bool,
     /// A message to show even if it no longer matches: the open one, so
     /// reading it with the unread filter on doesn't make it vanish.
     pub keep: Option<usize>,
@@ -17,11 +20,13 @@ pub struct Filter<'a> {
 
 impl Filter<'_> {
     fn shows_all(&self) -> bool {
-        !self.unread_only && self.query.trim().is_empty()
+        !self.unread_only && !self.starred_only && self.query.trim().is_empty()
     }
 
     fn shows(&self, index: usize, mail: &Mail) -> bool {
-        (!self.unread_only || mail.unread || self.keep == Some(index)) && mail.matches(self.query)
+        (!self.unread_only || mail.unread || self.keep == Some(index))
+            && (!self.starred_only || mail.flagged)
+            && mail.matches(self.query)
     }
 }
 

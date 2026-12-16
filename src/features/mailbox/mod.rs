@@ -7,12 +7,14 @@ mod list;
 mod model;
 mod notifications;
 pub mod remote;
+mod selection;
 mod threads;
 
 pub use actions::Change;
 pub use list::{ComposeAction, RowAction};
-pub use model::{Contact, CustomFolder, Folder, Mail, MailId};
+pub use model::{Contact, CustomFolder, Folder, Mail, MailId, Removal, dedupe_by_message_id};
 pub(crate) use remote::custom_folders;
+pub use selection::{DRAG_MIME, DragMessages, Extend};
 
 use cosmic::iced::{
     futures::{StreamExt, stream},
@@ -31,6 +33,10 @@ pub const CONTENT_GUTTER: u16 = 8;
 #[derive(Clone, Debug)]
 pub enum Message {
     Select(MailId),
+    /// A card started being dragged.
+    DragStart(MailId),
+    /// A drag ended without a drop on a folder.
+    DragCancel,
     ToggleThread(MailId),
     RowAction(MailId, RowAction),
     MenuSurface(cosmic::surface::Action<Message>),
@@ -69,6 +75,9 @@ pub enum SidebarRow {
         active: bool,
         /// Unread messages in the folder, if the sidebar shows its count.
         unread: u32,
+        place: Place,
+        /// Whether the folder may be deleted from its menu.
+        removal: Removal,
     },
 }
 
@@ -105,6 +114,12 @@ pub struct Mailbox {
     unread: HashMap<Place, u32>,
     /// The list shows only unread messages.
     unread_only: bool,
+    /// Messages checked for a bulk action, in the order they were checked.
+    checked: Vec<MailId>,
+    /// Where a Shift+click range starts.
+    anchor: Option<MailId>,
+    /// Messages being dragged onto a folder.
+    dragging: Vec<MailId>,
 }
 
 struct Page {
@@ -186,6 +201,9 @@ impl Mailbox {
             pending_changes: Vec::new(),
             unread: HashMap::new(),
             unread_only: false,
+            checked: Vec::new(),
+            anchor: None,
+            dragging: Vec::new(),
         }
     }
 
@@ -443,6 +461,11 @@ impl Mailbox {
                         indent: self.nav.indent(*id).unwrap_or(0),
                         active: self.place == Some(*place),
                         unread: self.unread.get(place).copied().unwrap_or(0),
+                        place: *place,
+                        removal: match place.folder {
+                            Folder::Custom(id) => id.get().removal,
+                            _ => Removal::Protected,
+                        },
                     })
                 }
             })
@@ -469,7 +492,23 @@ impl Mailbox {
         }
         self.nav.activate(id);
         self.place = Some(place);
+        self.clear_checked();
         true
+    }
+
+    /// Opens `account`'s Inbox, as when the open folder is deleted. Returns
+    /// whether the open folder changed, in which case the caller should
+    /// reload.
+    pub fn open_inbox(&mut self, account: uuid::Uuid) -> bool {
+        let inbox = Place {
+            account,
+            folder: Folder::Inbox,
+        };
+        let id = self
+            .nav
+            .iter()
+            .find(|&id| self.nav.data::<Place>(id) == Some(&inbox));
+        id.is_some_and(|id| self.select_folder(id))
     }
 
     /// Sets the accounts shown in the sidebar, in order. Returns whether the
@@ -535,9 +574,13 @@ impl Mailbox {
                 .map(|folder| {
                     let depth = folder.label.matches(" / ").count();
                     let leaf = folder.label.rsplit(" / ").next().unwrap_or(&folder.label);
-                    (Folder::Custom(folder.clone().intern()), leaf.to_owned(), depth)
+                    (
+                        Folder::Custom(folder.clone().intern()),
+                        leaf.to_owned(),
+                        depth,
+                    )
                 });
-            let standard = Folder::ALL
+            let standard = Folder::SIDEBAR
                 .into_iter()
                 .map(|folder| (folder, folder.label(), 0));
             for (folder, label, depth) in standard.chain(custom) {
@@ -573,6 +616,9 @@ impl Mailbox {
         self.place = open.and_then(|id| self.nav.data::<Place>(id).copied());
         if let Some(id) = open {
             self.nav.activate(id);
+        }
+        if self.place != previous {
+            self.clear_checked();
         }
         self.place != previous
     }
@@ -751,6 +797,7 @@ impl Mailbox {
         let filter = Filter {
             query,
             unread_only: self.unread_only,
+            starred_only: self.folder() == Folder::Starred,
             keep: self.selected,
         };
         threads
@@ -882,14 +929,19 @@ mod tests {
                 account: home.id,
                 path: "Projects".into(),
                 label: "Projects".into(),
+                ..Default::default()
             },
             CustomFolder {
                 account: home.id,
                 path: "Projects/2026".into(),
                 label: "Projects / 2026".into(),
+                ..Default::default()
             },
         ]));
-        let standard: Vec<String> = Folder::ALL.iter().map(|folder| folder.label()).collect();
+        let standard: Vec<String> = Folder::SIDEBAR
+            .iter()
+            .map(|folder| folder.label())
+            .collect();
         let mut expected = vec!["work@example.com".to_owned(), format!("*{}", standard[0])];
         expected.extend(standard[1..].iter().cloned());
         expected.push("home@example.com".to_owned());
@@ -923,15 +975,24 @@ mod tests {
         assert!(!mailbox.select_folder(sent));
         let trash = mailbox.folder_id(Folder::Trash).unwrap();
         assert!(mailbox.select_folder(trash));
-        assert_eq!((mailbox.account(), mailbox.folder()), (Some(home.id), Folder::Trash));
+        assert_eq!(
+            (mailbox.account(), mailbox.folder()),
+            (Some(home.id), Folder::Trash)
+        );
 
         // Listing the same accounts again keeps it open.
         assert!(!mailbox.set_accounts(&[work.clone(), home.clone()]));
-        assert_eq!((mailbox.account(), mailbox.folder()), (Some(home.id), Folder::Trash));
+        assert_eq!(
+            (mailbox.account(), mailbox.folder()),
+            (Some(home.id), Folder::Trash)
+        );
 
         // Removing that account opens the first remaining account's Inbox.
         assert!(mailbox.set_accounts(std::slice::from_ref(&work)));
-        assert_eq!((mailbox.account(), mailbox.folder()), (Some(work.id), Folder::Inbox));
+        assert_eq!(
+            (mailbox.account(), mailbox.folder()),
+            (Some(work.id), Folder::Inbox)
+        );
 
         // With no accounts, nothing is open.
         assert!(mailbox.set_accounts(&[]));
@@ -1060,7 +1121,11 @@ mod tests {
         other.unread = true;
         mailbox.contents.messages = vec![unread, read, other];
         let shown = |mailbox: &Mailbox, query: &str| -> Vec<usize> {
-            mailbox.thread_rows(query).iter().map(|row| row.index).collect()
+            mailbox
+                .thread_rows(query)
+                .iter()
+                .map(|row| row.index)
+                .collect()
         };
 
         let _ = mailbox.set_unread_only(true);
@@ -1076,6 +1141,226 @@ mod tests {
 
         let _ = mailbox.set_unread_only(false);
         assert_eq!(shown(&mailbox, ""), [0, 1, 2]);
+    }
+
+    #[test]
+    fn starred_view_dedupes_by_message_id_and_drops_unstarred() {
+        let with_id = |uid, id: &str| {
+            let mut mail = mail(uid, id);
+            mail.flagged = true;
+            mail.thread = Some(threads::ThreadHeaders {
+                message_id: Some(id.into()),
+                references: Vec::new(),
+            });
+            mail
+        };
+        // The same message under two Gmail labels, plus one without a
+        // Message-ID, which is never treated as a copy.
+        let mut messages = vec![with_id(1, "a@x"), with_id(2, "b@x"), with_id(3, "a@x")];
+        let mut no_id = mail(4, "No ID");
+        no_id.flagged = true;
+        messages.extend([no_id.clone(), no_id]);
+        dedupe_by_message_id(&mut messages);
+        let uids: Vec<u32> = messages.iter().map(|mail| mail.id.uid).collect();
+        assert_eq!(uids, [1, 2, 4, 4]);
+
+        let mut mailbox = Mailbox::new();
+        mailbox.status = Status::Loaded;
+        mailbox.place = Some(Place {
+            account: uuid::Uuid::nil(),
+            folder: Folder::Starred,
+        });
+        mailbox.contents.messages = messages;
+        mailbox.contents.messages[0].flagged = false;
+        let shown: Vec<usize> = mailbox
+            .thread_rows("")
+            .iter()
+            .map(|row| row.index)
+            .collect();
+        assert_eq!(shown, [1, 2, 3], "an unstarred message leaves the view");
+    }
+
+    #[test]
+    fn starred_is_listed_after_inbox_without_an_unread_count() {
+        let work = account("work@example.com");
+        let mut mailbox = Mailbox::new();
+        assert!(mailbox.set_accounts(&[work.clone()]));
+        let folders: Vec<Folder> = mailbox
+            .nav
+            .iter()
+            .filter_map(|id| mailbox.nav.data::<Place>(id))
+            .map(|place| place.folder)
+            .collect();
+        assert_eq!(folders[..2], [Folder::Inbox, Folder::Starred]);
+        assert!(!mailbox.unread_folders(work.id).contains(&Folder::Starred));
+    }
+
+    /// A loaded Inbox holding `count` messages, newest (uid 1) first.
+    fn inbox_with(count: u32) -> Mailbox {
+        let mut mailbox = Mailbox::new();
+        mailbox.status = Status::Loaded;
+        mailbox.place = Some(Place {
+            account: uuid::Uuid::nil(),
+            folder: Folder::Inbox,
+        });
+        mailbox.contents.messages = (1..=count).map(|uid| mail(uid, "Message")).collect();
+        mailbox
+    }
+
+    fn checked_uids(mailbox: &Mailbox) -> Vec<u32> {
+        mailbox.checked().iter().map(|mail| mail.id.uid).collect()
+    }
+
+    #[test]
+    fn ctrl_and_shift_click_build_the_checked_set() {
+        let mut mailbox = inbox_with(5);
+        let id = |mailbox: &Mailbox, index: usize| mailbox.contents.messages[index].id.clone();
+        assert!(mailbox.set_selection(Some(0)));
+
+        // The first Ctrl+click adds to the open message.
+        let third = id(&mailbox, 2);
+        mailbox.extend_selection(&third, Extend::Toggle, "");
+        assert_eq!(checked_uids(&mailbox), [1, 3]);
+        assert!(mailbox.has_multiple_checked());
+        // Ctrl+clicking it again removes it.
+        mailbox.extend_selection(&third, Extend::Toggle, "");
+        assert_eq!(checked_uids(&mailbox), [1]);
+        assert!(!mailbox.has_multiple_checked());
+
+        // Shift+click checks from the last Ctrl+click to the clicked message,
+        // whichever way round, and a second Shift+click moves the far end.
+        let second = id(&mailbox, 1);
+        mailbox.extend_selection(&second, Extend::Toggle, "");
+        let fifth = id(&mailbox, 4);
+        mailbox.extend_selection(&fifth, Extend::Range, "");
+        assert_eq!(checked_uids(&mailbox), [2, 3, 4, 5]);
+        let first = id(&mailbox, 0);
+        mailbox.extend_selection(&first, Extend::Range, "");
+        assert_eq!(checked_uids(&mailbox), [1, 2]);
+
+        // Opening another folder starts afresh.
+        assert!(mailbox.clear_checked());
+        assert!(!mailbox.clear_checked());
+    }
+
+    #[test]
+    fn select_all_follows_filters_and_escape_clears() {
+        let mut mailbox = inbox_with(4);
+        mailbox.contents.messages[1].unread = true;
+        mailbox.contents.messages[3].unread = true;
+        mailbox.contents.messages[3].subject = "Invoice".into();
+
+        mailbox.check_all("");
+        assert_eq!(checked_uids(&mailbox), [1, 2, 3, 4]);
+        mailbox.check_all("Invoice");
+        assert_eq!(checked_uids(&mailbox), [4], "search narrows Ctrl+A");
+        let _ = mailbox.set_unread_only(true);
+        mailbox.check_all("");
+        assert_eq!(
+            checked_uids(&mailbox),
+            [2, 4],
+            "the unread filter narrows Ctrl+A"
+        );
+
+        assert!(mailbox.clear_checked(), "Esc clears the checked messages");
+        assert!(mailbox.checked().is_empty());
+    }
+
+    #[test]
+    fn bulk_changes_apply_to_each_checked_message_and_roll_back_individually() {
+        let mut mailbox = inbox_with(3);
+        mailbox.check_all("");
+        let ids: Vec<MailId> = mailbox
+            .checked()
+            .iter()
+            .map(|mail| mail.id.clone())
+            .collect();
+
+        // A bulk archive starts one change per checked message.
+        for id in &ids {
+            assert_eq!(
+                mailbox.begin_change(id, Change::Move(Folder::Archive)),
+                ChangeStart::Send
+            );
+        }
+        assert!(mailbox.contents.messages.is_empty());
+
+        // The server refuses one of them: only that one comes back.
+        mailbox.finish_change(&ids[0], true);
+        mailbox.finish_change(&ids[1], false);
+        mailbox.finish_change(&ids[2], true);
+        let left: Vec<u32> = mailbox
+            .contents
+            .messages
+            .iter()
+            .map(|mail| mail.id.uid)
+            .collect();
+        assert_eq!(left, [2]);
+    }
+
+    #[test]
+    fn drag_moves_the_checked_set_or_only_the_dragged_card() {
+        let mut mailbox = inbox_with(4);
+        let ids: Vec<MailId> = mailbox
+            .contents
+            .messages
+            .iter()
+            .map(|mail| mail.id.clone())
+            .collect();
+        let uids = |dragged: Vec<MailId>| dragged.iter().map(|id| id.uid).collect::<Vec<_>>();
+
+        // Nothing checked: only the dragged card.
+        mailbox.start_drag(&ids[2]);
+        assert_eq!(uids(mailbox.end_drag()), [3]);
+        assert!(mailbox.end_drag().is_empty(), "a drag ends once");
+
+        // Dragging a checked card takes every checked message.
+        mailbox.extend_selection(&ids[0], Extend::Toggle, "");
+        mailbox.extend_selection(&ids[1], Extend::Toggle, "");
+        mailbox.extend_selection(&ids[3], Extend::Toggle, "");
+        mailbox.start_drag(&ids[1]);
+        assert_eq!(uids(mailbox.end_drag()), [1, 2, 4]);
+
+        // Dragging a card outside the checked set takes only that card.
+        mailbox.start_drag(&ids[2]);
+        assert_eq!(uids(mailbox.end_drag()), [3]);
+    }
+
+    #[test]
+    fn drop_targets_exclude_drafts_sent_starred_and_other_accounts() {
+        let mailbox = inbox_with(1);
+        let account = uuid::Uuid::nil();
+        let at = |folder| Place { account, folder };
+        let custom = CustomFolder {
+            account,
+            path: "Drop/Receipts".into(),
+            label: "Drop / Receipts".into(),
+            ..Default::default()
+        }
+        .intern();
+
+        for folder in [
+            Folder::Archive,
+            Folder::Junk,
+            Folder::Trash,
+            Folder::Custom(custom),
+        ] {
+            assert!(mailbox.accepts_drop(at(folder)), "{folder:?} takes drops");
+        }
+        for folder in [Folder::Inbox, Folder::Drafts, Folder::Sent, Folder::Starred] {
+            assert!(
+                !mailbox.accepts_drop(at(folder)),
+                "{folder:?} refuses drops"
+            );
+        }
+        let other = Place {
+            account: uuid::Uuid::from_u128(1),
+            folder: Folder::Archive,
+        };
+        assert!(
+            !mailbox.accepts_drop(other),
+            "another account refuses drops"
+        );
     }
 
     #[test]

@@ -10,12 +10,14 @@ use crate::features::{
     search::{self, Search},
 };
 use crate::fl;
+use bulk::BulkAction;
 use cosmic::Application;
 use cosmic::app::{Task, context_drawer};
 use cosmic::cosmic_config::{self, CosmicConfigEntry};
 use cosmic::iced::{Length, Subscription, window};
 use cosmic::prelude::*;
 use cosmic::widget::{self, about::About, menu, nav_bar, pane_grid};
+mod bulk;
 mod shortcuts;
 mod sidebar;
 #[cfg(target_os = "linux")]
@@ -69,6 +71,21 @@ pub enum Message {
     Reader(reader::Message),
     CloseToast(widget::ToastId),
     ResolvePermanentDelete(bool),
+    /// Ctrl, Shift, Alt or Super were pressed or released.
+    Modifiers(cosmic::iced::keyboard::Modifiers),
+    /// An action on every checked message, from the bulk actions pane.
+    Bulk(BulkAction),
+    /// Dragged messages entered a folder that takes them, or left it.
+    DropHover(Option<mailbox::Place>),
+    /// Dragged messages were dropped on a folder.
+    DropOn(mailbox::Place),
+    /// A folder row was clicked: open it as the sidebar does.
+    OpenFolder(nav_bar::Id),
+    /// "Delete folder" was chosen: ask to confirm.
+    RequestDeleteFolder(mailbox::Place),
+    FolderMessageCount(mailbox::Place, Option<u32>),
+    ResolveDeleteFolder(bool),
+    FolderDeleted(mailbox::Place, Result<(), mailbox::remote::Error>),
     MenuSurface(cosmic::surface::Action<Message>),
     OpenAccountSettings(uuid::Uuid),
     RowComposeLoaded {
@@ -118,7 +135,15 @@ pub struct AppModel {
     reader: Reader,
     toasts: widget::Toasts<Message>,
     row_compose_request: Option<uuid::Uuid>,
-    permanent_delete: Option<mailbox::MailId>,
+    /// Messages in Trash waiting for permanent deletion to be confirmed.
+    permanent_delete: Option<Vec<mailbox::MailId>>,
+    /// The folder that dragged messages are over, to highlight it.
+    drop_hover: Option<mailbox::Place>,
+    /// The keyboard modifiers held, so a click can extend the selection.
+    modifiers: cosmic::iced::keyboard::Modifiers,
+    /// A folder waiting for its deletion to be confirmed, with its number
+    /// of messages once the server reports it.
+    folder_delete: Option<(mailbox::Place, Option<u32>)>,
     search: Search,
     composer: Composer,
     /// Unsaved send-as text per account, and whether it failed to validate.
@@ -212,6 +237,9 @@ impl cosmic::Application for AppModel {
             toasts: widget::Toasts::new(Message::CloseToast),
             row_compose_request: None,
             permanent_delete: None,
+            modifiers: cosmic::iced::keyboard::Modifiers::empty(),
+            drop_hover: None,
+            folder_delete: None,
             search: Search::new(),
             composer,
             send_as_inputs: Default::default(),
@@ -293,9 +321,9 @@ impl cosmic::Application for AppModel {
                     .title(fl!("settings"))
             }
             ContextPage::Accounts => {
-                context_drawer::context_drawer(self.accounts_page(), Message::CloseContext)
+                { context_drawer::context_drawer(self.accounts_page(), Message::CloseContext) }
+                    .title(fl!("accounts"))
             }
-            .title(fl!("accounts")),
             ContextPage::Shortcuts => {
                 context_drawer::context_drawer(shortcuts::view(), Message::CloseContext)
                     .title(fl!("keyboard-shortcuts"))
@@ -323,6 +351,7 @@ impl cosmic::Application for AppModel {
             &self.mailbox,
             self.core.is_condensed(),
             self.core.main_window_id(),
+            self.drop_hover,
         ))
     }
 
@@ -347,16 +376,16 @@ impl cosmic::Application for AppModel {
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        let photos =
-            self.sender_photos()
-                .map_or_else(Subscription::none, |avatars| {
-                    avatars
-                        .subscription(self.mailbox.visible_sender_addresses(
-                            self.search.query(),
-                            self.composer.draft_count(self.mailbox.account()),
-                        ))
-                        .map(|(address, photo)| Message::SenderPhoto(address, photo))
-                });
+        let photos = self
+            .sender_photos()
+            .map_or_else(Subscription::none, |avatars| {
+                avatars
+                    .subscription(self.mailbox.visible_sender_addresses(
+                        self.search.query(),
+                        self.composer.draft_count(self.mailbox.account()),
+                    ))
+                    .map(|(address, photo)| Message::SenderPhoto(address, photo))
+            });
         Subscription::batch([
             photos,
             accounts::changes().map(|()| Message::AccountsChanged),
@@ -369,6 +398,12 @@ impl cosmic::Application for AppModel {
             cosmic::iced::event::listen_with(|event, _, id| {
                 matches!(event, cosmic::iced::Event::Window(window::Event::Focused))
                     .then_some(Message::WindowFocused(id))
+            }),
+            cosmic::iced::event::listen_with(|event, _, _| match event {
+                cosmic::iced::Event::Keyboard(cosmic::iced::keyboard::Event::ModifiersChanged(
+                    modifiers,
+                )) => Some(Message::Modifiers(modifiers)),
+                _ => None,
             }),
             self.reader.subscription().map(Message::Reader),
             #[cfg(target_os = "linux")]
@@ -500,12 +535,84 @@ impl cosmic::Application for AppModel {
                 return task.map(|message| Message::Composer(message).into());
             }
             Message::ResolvePermanentDelete(confirmed) => {
-                if let Some(id) = self.permanent_delete.take()
+                if let Some(ids) = self.permanent_delete.take()
                     && confirmed
                     && self.mailbox.folder() == mailbox::Folder::Trash
                 {
-                    return self.change_mail(id, mailbox::Change::DeletePermanently);
+                    self.mailbox.clear_checked();
+                    let tasks: Vec<_> = ids
+                        .into_iter()
+                        .map(|id| self.change_mail(id, mailbox::Change::DeletePermanently))
+                        .collect();
+                    return Task::batch(tasks);
                 }
+            }
+            Message::Modifiers(modifiers) => self.modifiers = modifiers,
+            Message::Bulk(action) => return self.bulk(action),
+            Message::DropHover(place) => self.drop_hover = place,
+            Message::DropOn(place) => {
+                self.drop_hover = None;
+                let ids = self.mailbox.end_drag();
+                if ids.is_empty() || !self.mailbox.accepts_drop(place) {
+                    return Task::none();
+                }
+                if ids.len() > 1 {
+                    self.mailbox.clear_checked();
+                }
+                let tasks: Vec<_> = ids
+                    .into_iter()
+                    .map(|id| self.change_mail(id, mailbox::Change::Move(place.folder)))
+                    .collect();
+                return Task::batch(tasks);
+            }
+            Message::OpenFolder(id) => {
+                return Task::done(cosmic::Action::Cosmic(cosmic::app::Action::NavBar(id)));
+            }
+            Message::RequestDeleteFolder(place) => {
+                let Some(account) = self.usable_account(place.account) else {
+                    return Task::none();
+                };
+                self.folder_delete = Some((place, None));
+                return Task::perform(
+                    mailbox::remote::folder_message_count(account, place.folder),
+                    move |count| Message::FolderMessageCount(place, count).into(),
+                );
+            }
+            Message::FolderMessageCount(place, count) => {
+                if let Some((pending, known)) = &mut self.folder_delete
+                    && *pending == place
+                {
+                    *known = count;
+                }
+            }
+            Message::ResolveDeleteFolder(confirmed) => {
+                let Some((place, _)) = self.folder_delete.take() else {
+                    return Task::none();
+                };
+                let Some(account) = self.usable_account(place.account).filter(|_| confirmed) else {
+                    return Task::none();
+                };
+                return Task::perform(
+                    mailbox::remote::delete_folder(account, place.folder),
+                    move |result| Message::FolderDeleted(place, result).into(),
+                );
+            }
+            Message::FolderDeleted(place, result) => {
+                if let Err(error) = result {
+                    return self
+                        .mail_action_error(fl!("folder-delete-failed", error = error.text()));
+                }
+                // Leave the deleted folder for its account's Inbox, rather
+                // than the first account's, before the folder list changes.
+                let was_open = self.mailbox.account() == Some(place.account)
+                    && self.mailbox.folder() == place.folder;
+                let reopen = if was_open && self.mailbox.open_inbox(place.account) {
+                    self.search.clear();
+                    self.reload_mail()
+                } else {
+                    Task::none()
+                };
+                return Task::batch([reopen, self.discover_folders(), self.refresh_unread()]);
             }
             Message::CloseToast(id) => self.toasts.remove(id),
             Message::MenuSurface(action) => return cosmic::surface::surface_task(action),
@@ -518,9 +625,7 @@ impl cosmic::Application for AppModel {
                 }
                 // A new message is sent from the account open in the sidebar.
                 let message = match message {
-                    composer::Message::Open => {
-                        composer::Message::OpenFrom(self.mailbox.account())
-                    }
+                    composer::Message::Open => composer::Message::OpenFrom(self.mailbox.account()),
                     message => message,
                 };
                 return self
@@ -574,6 +679,7 @@ impl cosmic::Application for AppModel {
                     self.core.set_main_window_id(None);
                     self.reader.release_window();
                     self.permanent_delete = None;
+                    self.folder_delete = None;
                     self.row_compose_request = None;
                     self.mailbox.cancel_sync();
                     return self.check_inbox();
@@ -725,6 +831,9 @@ impl cosmic::Application for AppModel {
                 .map(Message::List)
         };
         let reader = || {
+            if self.mailbox.has_multiple_checked() {
+                return self.bulk_pane();
+            }
             widget::container(
                 self.reader
                     .view(
@@ -742,7 +851,7 @@ impl cosmic::Application for AppModel {
             .into()
         };
         let content: Element<_> = if self.narrow {
-            if self.reader.is_open() {
+            if self.reader.is_open() || self.mailbox.has_multiple_checked() {
                 reader()
             } else {
                 list()
@@ -866,7 +975,7 @@ impl cosmic::Application for AppModel {
     }
 
     fn on_escape(&mut self) -> Task<Message> {
-        if self.permanent_delete.take().is_some() {
+        if self.permanent_delete.take().is_some() || self.folder_delete.take().is_some() {
             return Task::none();
         }
         if self.core.window.show_context
@@ -888,6 +997,9 @@ impl cosmic::Application for AppModel {
             self.set_show_context(false);
             return Task::none();
         }
+        if self.mailbox.clear_checked() {
+            return Task::none();
+        }
         self.update_reader(reader::Message::BackToList)
     }
 
@@ -896,7 +1008,10 @@ impl cosmic::Application for AppModel {
             return Some(
                 widget::dialog()
                     .title(fl!("mail-delete-permanently"))
-                    .control(widget::text::body(fl!("mail-delete-permanently-confirm")))
+                    .control(widget::text::body(match self.permanent_delete.as_deref() {
+                        Some([_]) | None => fl!("mail-delete-permanently-confirm"),
+                        Some(ids) => fl!("mail-delete-permanently-confirm-many", count = ids.len()),
+                    }))
                     .secondary_action(
                         widget::button::standard(fl!("compose-cancel"))
                             .on_press(Message::ResolvePermanentDelete(false)),
@@ -904,6 +1019,27 @@ impl cosmic::Application for AppModel {
                     .primary_action(
                         widget::button::destructive(fl!("mail-delete-permanently"))
                             .on_press(Message::ResolvePermanentDelete(true)),
+                    )
+                    .into(),
+            );
+        }
+        if let Some((place, count)) = &self.folder_delete {
+            let name = place.folder.label();
+            let body = match count {
+                Some(count) => fl!("folder-delete-confirm", name = name, count = count),
+                None => fl!("folder-delete-confirm-unknown", name = name),
+            };
+            return Some(
+                widget::dialog()
+                    .title(fl!("folder-delete-title"))
+                    .control(widget::text::body(body))
+                    .secondary_action(
+                        widget::button::standard(fl!("compose-cancel"))
+                            .on_press(Message::ResolveDeleteFolder(false)),
+                    )
+                    .primary_action(
+                        widget::button::destructive(fl!("folder-delete"))
+                            .on_press(Message::ResolveDeleteFolder(true)),
                     )
                     .into(),
             );
@@ -1057,7 +1193,7 @@ impl AppModel {
         use mailbox::{ComposeAction, RowAction};
         use shortcuts::Action;
 
-        if self.permanent_delete.is_some() {
+        if self.permanent_delete.is_some() || self.folder_delete.is_some() {
             return Task::none();
         }
         let message = match action {
@@ -1084,6 +1220,19 @@ impl AppModel {
                 Message::Accounts(accounts::Message::SubmitCustomImapSmtp)
             }
             Action::SaveAccount => return Task::none(),
+            Action::SelectAll => {
+                self.mailbox.check_all(self.search.query());
+                return Task::none();
+            }
+            action if self.mailbox.has_multiple_checked() => {
+                let bulk = match action {
+                    Action::ToggleRead => BulkAction::ToggleRead,
+                    Action::ToggleStar => BulkAction::ToggleStar,
+                    Action::Move(folder) => BulkAction::Move(folder),
+                    _ => return Task::none(),
+                };
+                return self.bulk(bulk);
+            }
             action => {
                 let Some(mail) = self.mailbox.selected() else {
                     return Task::none();
@@ -1128,6 +1277,15 @@ impl AppModel {
 
     fn update_list(&mut self, message: mailbox::Message) -> Task<Message> {
         match message {
+            mailbox::Message::DragStart(id) => {
+                self.mailbox.start_drag(&id);
+                return Task::none();
+            }
+            mailbox::Message::DragCancel => {
+                self.drop_hover = None;
+                self.mailbox.end_drag();
+                return Task::none();
+            }
             mailbox::Message::Changed(folder, id, change, result) => {
                 let outcome =
                     self.mailbox
@@ -1161,6 +1319,19 @@ impl AppModel {
                 return self.select(selection);
             }
             mailbox::Message::Select(id) => {
+                let extend = if self.modifiers.control() {
+                    Some(mailbox::Extend::Toggle)
+                } else if self.modifiers.shift() {
+                    Some(mailbox::Extend::Range)
+                } else {
+                    None
+                };
+                if let Some(extend) = extend {
+                    self.mailbox
+                        .extend_selection(&id, extend, self.search.query());
+                    return Task::none();
+                }
+                self.mailbox.clear_checked();
                 let Some(index) = self.mailbox.message_index(&id) else {
                     return Task::none();
                 };
@@ -1193,10 +1364,10 @@ impl AppModel {
                 };
                 self.reader.set_open(false);
                 return Task::batch([
-                    self.select(
-                        self.mailbox
-                            .selection_for(self.search.query(), self.composer.draft_count(self.mailbox.account())),
-                    ),
+                    self.select(self.mailbox.selection_for(
+                        self.search.query(),
+                        self.composer.draft_count(self.mailbox.account()),
+                    )),
                     scroll.map(|message| Message::List(message).into()),
                 ]);
             }
@@ -1215,10 +1386,10 @@ impl AppModel {
             mailbox::Message::Sort(order) => {
                 let scroll = self.mailbox.set_sort_order(order);
                 return Task::batch([
-                    self.select(
-                        self.mailbox
-                            .selection_for(self.search.query(), self.composer.draft_count(self.mailbox.account())),
-                    ),
+                    self.select(self.mailbox.selection_for(
+                        self.search.query(),
+                        self.composer.draft_count(self.mailbox.account()),
+                    )),
                     scroll.map(|message| Message::List(message).into()),
                 ]);
             }
@@ -1240,9 +1411,10 @@ impl AppModel {
                 Some(mailbox::remote::DownloadEvent::HeadersReady(batch)),
             ) => {
                 if let Some(selection_removed) = self.mailbox.apply_header_batch(request, batch) {
-                    let selection = self
-                        .mailbox
-                        .selection_for(self.search.query(), self.composer.draft_count(self.mailbox.account()));
+                    let selection = self.mailbox.selection_for(
+                        self.search.query(),
+                        self.composer.draft_count(self.mailbox.account()),
+                    );
                     if selection_removed && selection.is_none() {
                         self.reader.set_open(false);
                         return self.load_body();
@@ -1255,10 +1427,10 @@ impl AppModel {
             }
             mailbox::Message::Cached(request, contents) => {
                 if self.mailbox.finish_load(request, contents, false).is_some() {
-                    return self.select(
-                        self.mailbox
-                            .selection_for(self.search.query(), self.composer.draft_count(self.mailbox.account())),
-                    );
+                    return self.select(self.mailbox.selection_for(
+                        self.search.query(),
+                        self.composer.draft_count(self.mailbox.account()),
+                    ));
                 }
             }
             mailbox::Message::Loaded(request, contents) => {
@@ -1274,9 +1446,10 @@ impl AppModel {
                 if let Some(selection_removed) =
                     self.mailbox.finish_load(request, Some(contents), true)
                 {
-                    let selection = self
-                        .mailbox
-                        .selection_for(self.search.query(), self.composer.draft_count(self.mailbox.account()));
+                    let selection = self.mailbox.selection_for(
+                        self.search.query(),
+                        self.composer.draft_count(self.mailbox.account()),
+                    );
                     if selection_removed && selection.is_none() {
                         self.reader.set_open(false);
                         return self.load_body();
@@ -1302,7 +1475,7 @@ impl AppModel {
             RowAction::Change(change) => self.change_mail(id, change),
             RowAction::ConfirmPermanentDelete => {
                 if self.mailbox.folder() == mailbox::Folder::Trash {
-                    self.permanent_delete = Some(id);
+                    self.permanent_delete = Some(vec![id]);
                 }
                 Task::none()
             }
@@ -1353,7 +1526,10 @@ impl AppModel {
                 self.reader.set_open(false);
                 return self
                     .mailbox
-                    .restore_list_position(self.search.query(), self.composer.draft_count(self.mailbox.account()))
+                    .restore_list_position(
+                        self.search.query(),
+                        self.composer.draft_count(self.mailbox.account()),
+                    )
                     .map(|message| Message::List(message).into());
             }
             reader::Message::ShowRemoteImages => self.reader.set_remote_images(true),
@@ -1532,10 +1708,10 @@ impl AppModel {
         self.reader.set_open(false);
         let scroll = self.mailbox.reset_page();
         Task::batch([
-            self.select(
-                self.mailbox
-                    .selection_for(self.search.query(), self.composer.draft_count(self.mailbox.account())),
-            ),
+            self.select(self.mailbox.selection_for(
+                self.search.query(),
+                self.composer.draft_count(self.mailbox.account()),
+            )),
             scroll.map(|message| Message::List(message).into()),
         ])
     }
@@ -1585,6 +1761,14 @@ impl AppModel {
             return Task::batch([request, self.load_body()]);
         }
         request
+    }
+
+    /// The usable account with `id`, if it still exists.
+    fn usable_account(&self, id: uuid::Uuid) -> Option<accounts::Account> {
+        self.accounts
+            .usable_vec()
+            .into_iter()
+            .find(|account| account.id == id)
     }
 
     fn mail_action_error(&mut self, error: String) -> Task<Message> {

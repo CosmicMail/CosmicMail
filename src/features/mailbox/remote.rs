@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use super::{
-    Change, Contact, CustomFolder, Folder, Mail, MailId,
+    Change, Contact, CustomFolder, Folder, Mail, MailId, Removal,
     cache::{self, Cache, Snapshot},
 };
 use crate::{
@@ -180,6 +180,9 @@ async fn sync(
     prefetch: bool,
     stream_headers: bool,
 ) -> Result<Snapshot, Error> {
+    if folder == Folder::Starred {
+        return sync_starred(account).await;
+    }
     if account.microsoft_graph {
         let _permit = SYNC_SLOTS
             .acquire()
@@ -265,6 +268,106 @@ async fn sync(
             Err(Error::Fetch)
         }
     }
+}
+
+/// Finds the account's starred messages on the server and caches them, so
+/// the Starred view opens straight away next time.
+async fn sync_starred(account: Account) -> Result<Snapshot, Error> {
+    let _permit = SYNC_SLOTS
+        .acquire()
+        .await
+        .expect("mail sync semaphore stays open");
+    let cache = Cache::for_account(&account);
+    let mut messages = if account.microsoft_graph {
+        super::graph::starred(account).await?
+    } else {
+        accounts::with_imap_session(account.clone(), move |session| {
+            starred_headers(session, &account)
+        })
+        .await?
+    };
+    super::dedupe_by_message_id(&mut messages);
+    let snapshot = Snapshot {
+        messages,
+        uid_validity: None,
+    };
+    let Some(cache) = cache else {
+        return Ok(snapshot);
+    };
+    tokio::task::spawn_blocking(move || {
+        let _ = cache.save_snapshot(Folder::Starred, &snapshot);
+        snapshot
+    })
+    .await
+    .map_err(|_| Error::Fetch)
+}
+
+/// The starred (`\Flagged`) messages in every folder except Spam and
+/// Trash. Gmail's own Starred folder is skipped: it only repeats them.
+/// INBOX is searched first, so its copy of a message is the one kept.
+fn starred_headers(
+    session: &mut imap::Session<impl std::io::Read + std::io::Write>,
+    account: &Account,
+) -> Result<Vec<Mail>, Error> {
+    let names = session
+        .list(Some(""), Some("*"))
+        .map_err(accounts::logged(Error::Folder, "IMAP folder list"))?;
+    let skipped = [
+        folder_name(names.iter(), Folder::Junk),
+        folder_name(names.iter(), Folder::Trash),
+    ];
+    let mut paths: Vec<String> = names
+        .iter()
+        .filter(|name| selectable(name) && !has_attribute(name, "\\Flagged"))
+        .map(|name| name.name().to_owned())
+        .filter(|path| !skipped.contains(&Some(path.as_str())))
+        .collect();
+    paths.sort_by_key(|path| !path.eq_ignore_ascii_case("INBOX"));
+
+    let parser = MessageParser::default();
+    let mut messages = Vec::new();
+    for path in paths {
+        let Ok(mailbox) = session.examine(&path) else {
+            continue;
+        };
+        let Some(uid_validity) = mailbox.uid_validity else {
+            continue;
+        };
+        if mailbox.exists == 0 {
+            continue;
+        }
+        let mut uids: Vec<u32> = session
+            .uid_search("FLAGGED")
+            .map_err(accounts::logged(Error::Fetch, "IMAP"))?
+            .into_iter()
+            .collect();
+        uids.sort_unstable();
+        for batch in uids.chunks(HEADER_BATCH_SIZE) {
+            let fetched = session
+                .uid_fetch(
+                    uid_set(batch.iter().copied()),
+                    "(UID FLAGS RFC822.SIZE INTERNALDATE BODY.PEEK[HEADER])",
+                )
+                .map_err(accounts::logged(Error::Fetch, "IMAP"))?;
+            for item in &fetched {
+                let (Some(uid), Some(bytes)) = (item.uid, item.header()) else {
+                    continue;
+                };
+                if batch.binary_search(&uid).is_ok() {
+                    messages.push(header_mail(
+                        &parser,
+                        item,
+                        bytes,
+                        uid,
+                        account,
+                        &path,
+                        uid_validity,
+                    ));
+                }
+            }
+        }
+    }
+    Ok(messages)
 }
 
 fn sync_headers(
@@ -367,55 +470,7 @@ fn sync_headers(
             if batch.binary_search_by(|probe| uid.cmp(probe)).is_err() {
                 continue;
             }
-            let header = parser.parse_headers(bytes);
-            let from = header
-                .as_ref()
-                .and_then(|header| header.from())
-                .and_then(|from| from.first());
-            let address = from
-                .as_ref()
-                .and_then(|from| from.address())
-                .unwrap_or_default();
-            let date = item.internal_date();
-            let mail = Mail {
-                id: MailId {
-                    account: account.id,
-                    folder: path.clone(),
-                    uid_validity,
-                    uid,
-                    graph_id: None,
-                },
-                account_email: account.email.clone(),
-                unread: !item.flags().contains(&Flag::Seen),
-                flagged: item.flags().contains(&Flag::Flagged),
-                sender: from
-                    .as_ref()
-                    .and_then(|from| from.name())
-                    .filter(|name| !name.is_empty())
-                    .or_else(|| (!address.is_empty()).then_some(address))
-                    .map_or_else(|| fl!("mail-unknown-sender"), str::to_owned),
-                address: address.to_owned(),
-                recipients: Some(
-                    header
-                        .as_ref()
-                        .and_then(|header| header.to())
-                        .map(Contact::from_list)
-                        .unwrap_or_default(),
-                ),
-                subject: header
-                    .as_ref()
-                    .and_then(|header| header.subject())
-                    .filter(|subject| !subject.is_empty())
-                    .map_or_else(|| fl!("mail-no-subject"), str::to_owned),
-                time: date
-                    .map(|date| date.format("%Y-%m-%d").to_string())
-                    .unwrap_or_default(),
-                timestamp: date.map_or(i64::MIN, |date| date.timestamp()),
-                thread: Some(header.as_ref().map_or_else(
-                    super::threads::ThreadHeaders::default,
-                    super::threads::ThreadHeaders::from_headers,
-                )),
-            };
+            let mail = header_mail(&parser, item, bytes, uid, account, &path, uid_validity);
             if stream_headers {
                 pending.push(mail.clone());
             }
@@ -491,6 +546,68 @@ fn sync_headers(
         },
         sizes,
     ))
+}
+
+/// A message from a fetched header: sender, subject, date, flags and
+/// thread headers.
+fn header_mail(
+    parser: &MessageParser,
+    item: &imap::types::Fetch,
+    bytes: &[u8],
+    uid: u32,
+    account: &Account,
+    path: &str,
+    uid_validity: u32,
+) -> Mail {
+    let header = parser.parse_headers(bytes);
+    let from = header
+        .as_ref()
+        .and_then(|header| header.from())
+        .and_then(|from| from.first());
+    let address = from
+        .as_ref()
+        .and_then(|from| from.address())
+        .unwrap_or_default();
+    let date = item.internal_date();
+    Mail {
+        id: MailId {
+            account: account.id,
+            folder: path.to_owned(),
+            uid_validity,
+            uid,
+            graph_id: None,
+        },
+        account_email: account.email.clone(),
+        unread: !item.flags().contains(&Flag::Seen),
+        flagged: item.flags().contains(&Flag::Flagged),
+        sender: from
+            .as_ref()
+            .and_then(|from| from.name())
+            .filter(|name| !name.is_empty())
+            .or_else(|| (!address.is_empty()).then_some(address))
+            .map_or_else(|| fl!("mail-unknown-sender"), str::to_owned),
+        address: address.to_owned(),
+        recipients: Some(
+            header
+                .as_ref()
+                .and_then(|header| header.to())
+                .map(Contact::from_list)
+                .unwrap_or_default(),
+        ),
+        subject: header
+            .as_ref()
+            .and_then(|header| header.subject())
+            .filter(|subject| !subject.is_empty())
+            .map_or_else(|| fl!("mail-no-subject"), str::to_owned),
+        time: date
+            .map(|date| date.format("%Y-%m-%d").to_string())
+            .unwrap_or_default(),
+        timestamp: date.map_or(i64::MIN, |date| date.timestamp()),
+        thread: Some(header.as_ref().map_or_else(
+            super::threads::ThreadHeaders::default,
+            super::threads::ThreadHeaders::from_headers,
+        )),
+    }
 }
 
 fn save_header_checkpoint(
@@ -623,19 +740,24 @@ pub(crate) async fn custom_folders(accounts: Vec<Account>) -> Vec<CustomFolder> 
 pub(crate) async fn unread_counts(
     targets: Vec<(Account, Vec<Folder>)>,
 ) -> Vec<(uuid::Uuid, Vec<(Folder, u32)>)> {
-    stream::iter(targets.into_iter().filter(|(_, folders)| !folders.is_empty()).map(
-        |(account, folders)| async move {
-            let id = account.id;
-            let counts = if account.microsoft_graph {
-                super::graph::unread_counts(id, folders).await
-            } else {
-                accounts::with_imap(account, move |session| imap_unread_counts(session, &folders))
+    stream::iter(
+        targets
+            .into_iter()
+            .filter(|(_, folders)| !folders.is_empty())
+            .map(|(account, folders)| async move {
+                let id = account.id;
+                let counts = if account.microsoft_graph {
+                    super::graph::unread_counts(id, folders).await
+                } else {
+                    accounts::with_imap(account, move |session| {
+                        imap_unread_counts(session, &folders)
+                    })
                     .await
                     .ok()
-            };
-            counts.map(|counts| (id, counts))
-        },
-    ))
+                };
+                counts.map(|counts| (id, counts))
+            }),
+    )
     .buffer_unordered(4)
     .filter_map(std::future::ready)
     .collect()
@@ -667,7 +789,10 @@ fn imap_unread_counts(
         let path = match folder {
             Folder::Inbox => "INBOX".to_owned(),
             Folder::Custom(id) => id.get().path.clone(),
-            _ => match names.as_ref().and_then(|names| folder_name(names.iter(), folder)) {
+            _ => match names
+                .as_ref()
+                .and_then(|names| folder_name(names.iter(), folder))
+            {
                 Some(name) => name.to_owned(),
                 None => continue,
             },
@@ -696,6 +821,14 @@ fn imap_unread_counts(
     Ok(counts)
 }
 
+/// Whether the server marks the folder with `attribute`, such as a
+/// special-use flag like `\\Flagged`.
+fn has_attribute(name: &Name, attribute: &str) -> bool {
+    name.attributes().iter().any(
+        |attr| matches!(attr, NameAttribute::Custom(value) if value.eq_ignore_ascii_case(attribute)),
+    )
+}
+
 fn custom_folders_in<'a>(
     account: uuid::Uuid,
     names: impl Iterator<Item = &'a Name> + Clone,
@@ -704,8 +837,11 @@ fn custom_folders_in<'a>(
         .into_iter()
         .filter_map(|folder| folder_name(names.clone(), folder))
         .collect();
+    let all = names.clone();
     let mut folders: Vec<CustomFolder> = names
         .filter(|name| selectable(name))
+        // Gmail's Starred folder: the app's own Starred view replaces it.
+        .filter(|name| !has_attribute(name, "\\Flagged"))
         .filter(|name| !name.name().eq_ignore_ascii_case("INBOX"))
         .filter(|name| !standard.contains(&name.name()))
         .map(|name| {
@@ -720,11 +856,105 @@ fn custom_folders_in<'a>(
                 account,
                 path: name.name().to_owned(),
                 label,
+                removal: removal(name, all.clone()),
             }
         })
         .collect();
     folders.sort_by_cached_key(|folder| folder.label.to_lowercase());
     folders
+}
+
+/// Whether a custom folder may be deleted: not if the server marks it as
+/// special (Gmail's All Mail and Important, for example) or if it has
+/// subfolders.
+fn removal<'a>(name: &Name, mut names: impl Iterator<Item = &'a Name>) -> Removal {
+    const SPECIAL_USE: [&str; 8] = [
+        "\\All",
+        "\\Archive",
+        "\\Drafts",
+        "\\Flagged",
+        "\\Important",
+        "\\Junk",
+        "\\Sent",
+        "\\Trash",
+    ];
+    if SPECIAL_USE
+        .iter()
+        .any(|attribute| has_attribute(name, attribute))
+    {
+        return Removal::Protected;
+    }
+    let children = name
+        .delimiter()
+        .filter(|delimiter| !delimiter.is_empty())
+        .map(|delimiter| format!("{}{delimiter}", name.name()));
+    let has_children = has_attribute(name, "\\HasChildren")
+        || children.is_some_and(|prefix| names.any(|other| other.name().starts_with(&prefix)));
+    if has_children {
+        Removal::HasSubfolders
+    } else {
+        Removal::Allowed
+    }
+}
+
+/// How many messages a custom folder holds, for the confirmation before
+/// deleting it. `None` if the server can't be asked.
+pub(crate) async fn folder_message_count(account: Account, folder: Folder) -> Option<u32> {
+    use imap::types::{StatusAttribute, UnsolicitedResponse};
+
+    let Folder::Custom(id) = folder else {
+        return None;
+    };
+    if account.microsoft_graph {
+        return None;
+    }
+    let path = id.get().path.clone();
+    accounts::with_imap(account, move |session| -> Result<Option<u32>, Error> {
+        while session.unsolicited_responses.try_recv().is_ok() {}
+        session
+            .status(&path, "(MESSAGES)")
+            .map_err(accounts::logged(Error::Folder, "IMAP"))?;
+        Ok(
+            std::iter::from_fn(|| session.unsolicited_responses.try_recv().ok())
+                .filter_map(|response| match response {
+                    UnsolicitedResponse::Status { attributes, .. } => {
+                        attributes.iter().find_map(|attribute| match attribute {
+                            StatusAttribute::Messages(count) => Some(*count),
+                            _ => None,
+                        })
+                    }
+                    _ => None,
+                })
+                .last(),
+        )
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// Deletes a custom folder, and the messages in it, on the server. Only
+/// folders whose [`Removal`] allows it are deleted.
+pub(crate) async fn delete_folder(account: Account, folder: Folder) -> Result<(), Error> {
+    let Folder::Custom(id) = folder else {
+        return Err(Error::ChangeFailed);
+    };
+    let custom = id.get();
+    if custom.removal != Removal::Allowed || account.microsoft_graph {
+        return Err(Error::ChangeFailed);
+    }
+    let path = custom.path.clone();
+    let cache = Cache::for_account(&account);
+    accounts::with_imap(account, move |session| -> Result<(), Error> {
+        session
+            .delete(&path)
+            .map_err(accounts::logged(Error::ChangeFailed, "IMAP folder delete"))?;
+        if let Some(cache) = cache {
+            cache.remove_snapshot(folder);
+        }
+        Ok(())
+    })
+    .await
 }
 
 /// Decodes IMAP's modified UTF-7 (RFC 3501 section 5.1.3) for display,
@@ -763,6 +993,24 @@ fn decode_folder_name(name: &str) -> String {
     decoded
 }
 
+/// The server folder a message is moved to: a standard folder found by
+/// [`folder_name`], or a custom folder by its path if the server still
+/// lists it.
+fn move_destination<'a>(
+    mut names: impl Iterator<Item = &'a Name> + Clone,
+    folder: Folder,
+) -> Option<&'a str> {
+    match folder {
+        Folder::Custom(id) => {
+            let path = id.get().path.clone();
+            names
+                .find(|name| selectable(name) && name.name() == path)
+                .map(Name::name)
+        }
+        _ => folder_name(names, folder),
+    }
+}
+
 fn folder_name<'a>(
     names: impl Iterator<Item = &'a Name> + Clone,
     folder: Folder,
@@ -777,7 +1025,7 @@ fn folder_name<'a>(
         Folder::Junk => ("\\Junk", &["Junk", "Spam", "Junk Email"]),
         Folder::Trash => ("\\Trash", &["Trash", "Deleted Items", "Deleted Messages"]),
         Folder::Inbox => return Some("INBOX"),
-        Folder::Custom(_) => return None,
+        Folder::Starred | Folder::Custom(_) => return None,
     };
     let selectable = names.filter(|name| selectable(name));
     selectable
@@ -832,7 +1080,7 @@ pub(super) async fn change(
                 let names = session
                     .list(Some(""), Some("*"))
                     .map_err(accounts::logged(Error::DestinationUnavailable, "IMAP"))?;
-                let destination = folder_name(names.iter(), folder)
+                let destination = move_destination(names.iter(), folder)
                     .filter(|name| *name != id.folder)
                     .ok_or(Error::DestinationUnavailable)?;
                 session
@@ -1104,11 +1352,7 @@ mod folder_tests {
     }
 
     fn listed(list: &str) -> Vec<CustomFolder> {
-        let script = format!("a1 OK logged in\r\n{list}a2 OK listed\r\n");
-        let client = imap::Client::new(Replay(Cursor::new(script.into_bytes())));
-        let mut session = client.login("user", "secret").map_err(|(e, _)| e).unwrap();
-        let names = session.list(Some(""), Some("*")).unwrap();
-        custom_folders_in(uuid::Uuid::nil(), names.iter())
+        custom_folders_in(uuid::Uuid::nil(), names(list).iter())
     }
 
     #[test]
@@ -1130,6 +1374,90 @@ mod folder_tests {
         let labels: Vec<_> = folders.iter().map(|f| f.label.as_str()).collect();
         assert_eq!(labels, ["Projects", "Projects / 2026", "receipts"]);
         assert_eq!(folders[1].path, "Projects/2026");
+    }
+
+    /// The server's folders for a scripted LIST reply.
+    fn names(list: &str) -> imap::types::ZeroCopy<Vec<Name>> {
+        let script = format!("a1 OK logged in\r\n{list}a2 OK listed\r\n");
+        let client = imap::Client::new(Replay(Cursor::new(script.into_bytes())));
+        let mut session = client.login("user", "secret").map_err(|(e, _)| e).unwrap();
+        session.list(Some(""), Some("*")).unwrap()
+    }
+
+    #[test]
+    fn custom_folders_resolve_as_move_destinations() {
+        let names = names(concat!(
+            "* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n",
+            "* LIST (\\HasNoChildren \\Archive) \"/\" \"Archive\"\r\n",
+            "* LIST (\\HasNoChildren) \"/\" \"Projects/2026\"\r\n",
+        ));
+        let custom = |path: &str| {
+            Folder::Custom(
+                CustomFolder {
+                    account: uuid::Uuid::nil(),
+                    path: path.into(),
+                    label: path.into(),
+                    ..Default::default()
+                }
+                .intern(),
+            )
+        };
+        assert_eq!(
+            move_destination(names.iter(), custom("Projects/2026")),
+            Some("Projects/2026")
+        );
+        assert_eq!(
+            move_destination(names.iter(), Folder::Archive),
+            Some("Archive")
+        );
+        assert_eq!(
+            move_destination(names.iter(), custom("Gone")),
+            None,
+            "a folder deleted on the server is no destination"
+        );
+    }
+
+    #[test]
+    fn special_use_folders_cannot_be_deleted() {
+        let folders = listed(concat!(
+            "* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n",
+            "* LIST (\\HasNoChildren \\All) \"/\" \"[Gmail]/All Mail\"\r\n",
+            "* LIST (\\HasNoChildren \\Important) \"/\" \"[Gmail]/Important\"\r\n",
+            "* LIST (\\HasChildren) \"/\" \"Projects\"\r\n",
+            "* LIST (\\HasNoChildren) \"/\" \"Projects/2026\"\r\n",
+            // No \\HasChildren attribute, but a subfolder is listed.
+            "* LIST () \"/\" \"Clients\"\r\n",
+            "* LIST () \"/\" \"Clients/Acme\"\r\n",
+            "* LIST (\\HasNoChildren) \"/\" \"Receipts\"\r\n",
+        ));
+        let removal: Vec<(&str, Removal)> = folders
+            .iter()
+            .map(|folder| (folder.path.as_str(), folder.removal))
+            .collect();
+        assert_eq!(
+            removal,
+            [
+                ("[Gmail]/All Mail", Removal::Protected),
+                ("[Gmail]/Important", Removal::Protected),
+                ("Clients", Removal::HasSubfolders),
+                ("Clients/Acme", Removal::Allowed),
+                ("Projects", Removal::HasSubfolders),
+                ("Projects/2026", Removal::Allowed),
+                ("Receipts", Removal::Allowed),
+            ]
+        );
+    }
+
+    #[test]
+    fn gmail_starred_folder_is_hidden() {
+        let folders = listed(concat!(
+            "* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n",
+            "* LIST (\\Noselect \\HasChildren) \"/\" \"[Gmail]\"\r\n",
+            "* LIST (\\HasNoChildren \\Flagged) \"/\" \"[Gmail]/Starred\"\r\n",
+            "* LIST (\\HasNoChildren) \"/\" \"Receipts\"\r\n",
+        ));
+        let labels: Vec<_> = folders.iter().map(|f| f.label.as_str()).collect();
+        assert_eq!(labels, ["Receipts"]);
     }
 
     #[test]
@@ -1157,6 +1485,7 @@ mod folder_tests {
             account: uuid::Uuid::nil(),
             path: path.into(),
             label: path.into(),
+            ..Default::default()
         };
         let a = folder("Interned/A").intern();
         assert_eq!(a, folder("Interned/A").intern());

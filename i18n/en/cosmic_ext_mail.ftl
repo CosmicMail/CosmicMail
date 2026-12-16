@@ -31,6 +31,18 @@ drafts = Drafts
 sent = Sent
 archive-folder = Archive
 trash-folder = Trash
+starred-folder = Starred
+folder-delete = Delete folder
+folder-delete-title = Delete folder?
+folder-delete-confirm = { $count ->
+    [0] Delete the empty folder “{ $name }”? This can't be undone.
+    [one] Delete folder “{ $name }” and its message? This can't be undone.
+   *[other] Delete folder “{ $name }” and its { $count } messages? This can't be undone.
+}
+folder-delete-confirm-unknown = Delete folder “{ $name }” and all its messages? This can't be undone.
+folder-delete-has-subfolders = Can't delete a folder with subfolders
+folder-delete-protected = This folder can't be deleted
+folder-delete-failed = Couldn't delete the folder: { $error }
 reply = Reply
 back-to-list = Back to messages
 select-message = Select a message
@@ -238,6 +250,11 @@ reply-attribution = { $sender } wrote:
 
 mail-delete-permanently = Delete permanently
 mail-delete-permanently-confirm = Permanently delete this message from Trash? This cannot be undone.
+mail-delete-permanently-confirm-many = Permanently delete these { $count } messages from Trash? This cannot be undone.
+bulk-selected = { $count } messages selected
+bulk-clear = Clear selection
+bulk-dragging = { $count } messages
+shortcut-select-all = Select all messages
 mail-permanent-delete-unsupported = This mail server does not support permanently deleting a single message from Trash.
 
 mail-expand-thread = Expand thread

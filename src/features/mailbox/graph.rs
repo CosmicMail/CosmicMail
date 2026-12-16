@@ -96,7 +96,7 @@ fn folder_name(folder: Folder) -> Option<&'static str> {
         Folder::Archive => Some("archive"),
         Folder::Junk => Some("junkemail"),
         Folder::Trash => Some("deleteditems"),
-        Folder::Custom(_) => None,
+        Folder::Starred | Folder::Custom(_) => None,
     }
 }
 
@@ -228,6 +228,60 @@ pub(super) async fn sync(
     }
     Ok(snapshot)
 }
+
+/// The starred (flagged) messages of the whole mailbox, except those in
+/// Junk Email and Deleted Items.
+pub(super) async fn starred(account: Account) -> Result<Vec<Mail>, Error> {
+    with_client(account.id, move |client| {
+        let skipped: Vec<String> = ["junkemail", "deleteditems"]
+            .into_iter()
+            .filter_map(|name| client.mail_folder_get(name).ok())
+            .map(|output| output.response.id)
+            .collect();
+        // No $orderby: Graph refuses to sort on a property the filter
+        // doesn't use. The list is sorted locally anyway.
+        let params = MsgraphMessagesListParams {
+            top: Some(100),
+            select: Some(concat!(
+                "id,subject,from,sender,toRecipients,receivedDateTime,sentDateTime,",
+                "isRead,flag,internetMessageId,internetMessageHeaders,parentFolderId"
+            )),
+            filter: Some("flag/flagStatus eq 'flagged'"),
+            ..Default::default()
+        };
+        let mut page = client.messages_list(None, &params)?.response;
+        let mut messages = Vec::new();
+        let mut seen_messages = HashSet::new();
+        let mut seen_links = HashSet::new();
+        loop {
+            messages.extend(
+                page.value
+                    .into_iter()
+                    .filter(|message| {
+                        !message.id.is_empty()
+                            && !message
+                                .parent_folder_id
+                                .as_ref()
+                                .is_some_and(|parent| skipped.contains(parent))
+                            && seen_messages.insert(message.id.clone())
+                    })
+                    .map(|message| into_mail(&account, STARRED, message)),
+            );
+            let Some(next) = page.next_link else { break };
+            if !seen_links.insert(next.clone()) {
+                return Err(GraphError::InvalidPage);
+            }
+            page = client.page_get(&next, Some(100))?.response;
+        }
+        Ok(messages)
+    })
+    .await
+    .map_err(|error| error.mailbox_error(Error::Fetch))
+}
+
+/// The folder recorded for messages listed in the Starred view. Graph acts
+/// on a message by its own ID, so its real folder isn't needed.
+const STARRED: &str = "starred";
 
 fn into_mail(account: &Account, folder: &str, message: MsgraphMessage) -> Mail {
     let from = message

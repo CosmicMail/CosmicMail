@@ -53,6 +53,7 @@ impl Cache {
             Folder::Archive => "archive",
             Folder::Junk => "junk",
             Folder::Trash => "trash",
+            Folder::Starred => "starred",
             Folder::Custom(id) => {
                 let digest = Sha256::digest(id.get().path.as_bytes());
                 return self.0.join(format!("folder-{digest:x}.json"));
@@ -64,6 +65,11 @@ impl Cache {
     pub fn snapshot(&self, folder: Folder) -> Option<Snapshot> {
         let file = fs::File::open(self.snapshot_path(folder)).ok()?;
         serde_json::from_reader(BufReader::new(file)).ok()
+    }
+
+    /// Forgets a folder's cached messages, as when the folder is deleted.
+    pub fn remove_snapshot(&self, folder: Folder) {
+        let _ = std::fs::remove_file(self.snapshot_path(folder));
     }
 
     pub fn save_snapshot(&self, folder: Folder, snapshot: &Snapshot) -> io::Result<()> {
