@@ -10,12 +10,14 @@ use crate::features::{
     search::{self, Search},
 };
 use crate::fl;
+use bulk::BulkAction;
 use cosmic::Application;
 use cosmic::app::{Task, context_drawer};
 use cosmic::cosmic_config::{self, CosmicConfigEntry};
 use cosmic::iced::{Length, Subscription, window};
 use cosmic::prelude::*;
 use cosmic::widget::{self, about::About, menu, nav_bar, pane_grid};
+mod bulk;
 mod shortcuts;
 mod sidebar;
 #[cfg(target_os = "linux")]
@@ -69,6 +71,10 @@ pub enum Message {
     Reader(reader::Message),
     CloseToast(widget::ToastId),
     ResolvePermanentDelete(bool),
+    /// Ctrl, Shift, Alt or Super were pressed or released.
+    Modifiers(cosmic::iced::keyboard::Modifiers),
+    /// An action on every checked message, from the bulk actions pane.
+    Bulk(BulkAction),
     /// A folder row was clicked: open it as the sidebar does.
     OpenFolder(nav_bar::Id),
     /// "Delete folder" was chosen: ask to confirm.
@@ -125,7 +131,10 @@ pub struct AppModel {
     reader: Reader,
     toasts: widget::Toasts<Message>,
     row_compose_request: Option<uuid::Uuid>,
-    permanent_delete: Option<mailbox::MailId>,
+    /// Messages in Trash waiting for permanent deletion to be confirmed.
+    permanent_delete: Option<Vec<mailbox::MailId>>,
+    /// The keyboard modifiers held, so a click can extend the selection.
+    modifiers: cosmic::iced::keyboard::Modifiers,
     /// A folder waiting for its deletion to be confirmed, with its number
     /// of messages once the server reports it.
     folder_delete: Option<(mailbox::Place, Option<u32>)>,
@@ -222,6 +231,7 @@ impl cosmic::Application for AppModel {
             toasts: widget::Toasts::new(Message::CloseToast),
             row_compose_request: None,
             permanent_delete: None,
+            modifiers: cosmic::iced::keyboard::Modifiers::empty(),
             folder_delete: None,
             search: Search::new(),
             composer,
@@ -381,6 +391,12 @@ impl cosmic::Application for AppModel {
                 matches!(event, cosmic::iced::Event::Window(window::Event::Focused))
                     .then_some(Message::WindowFocused(id))
             }),
+            cosmic::iced::event::listen_with(|event, _, _| match event {
+                cosmic::iced::Event::Keyboard(cosmic::iced::keyboard::Event::ModifiersChanged(
+                    modifiers,
+                )) => Some(Message::Modifiers(modifiers)),
+                _ => None,
+            }),
             self.reader.subscription().map(Message::Reader),
             #[cfg(target_os = "linux")]
             tray::subscription().map(Message::Tray),
@@ -511,13 +527,20 @@ impl cosmic::Application for AppModel {
                 return task.map(|message| Message::Composer(message).into());
             }
             Message::ResolvePermanentDelete(confirmed) => {
-                if let Some(id) = self.permanent_delete.take()
+                if let Some(ids) = self.permanent_delete.take()
                     && confirmed
                     && self.mailbox.folder() == mailbox::Folder::Trash
                 {
-                    return self.change_mail(id, mailbox::Change::DeletePermanently);
+                    self.mailbox.clear_checked();
+                    let tasks: Vec<_> = ids
+                        .into_iter()
+                        .map(|id| self.change_mail(id, mailbox::Change::DeletePermanently))
+                        .collect();
+                    return Task::batch(tasks);
                 }
             }
+            Message::Modifiers(modifiers) => self.modifiers = modifiers,
+            Message::Bulk(action) => return self.bulk(action),
             Message::OpenFolder(id) => {
                 return Task::done(cosmic::Action::Cosmic(cosmic::app::Action::NavBar(id)));
             }
@@ -786,6 +809,9 @@ impl cosmic::Application for AppModel {
                 .map(Message::List)
         };
         let reader = || {
+            if self.mailbox.has_multiple_checked() {
+                return self.bulk_pane();
+            }
             widget::container(
                 self.reader
                     .view(
@@ -803,7 +829,7 @@ impl cosmic::Application for AppModel {
             .into()
         };
         let content: Element<_> = if self.narrow {
-            if self.reader.is_open() {
+            if self.reader.is_open() || self.mailbox.has_multiple_checked() {
                 reader()
             } else {
                 list()
@@ -949,6 +975,9 @@ impl cosmic::Application for AppModel {
             self.set_show_context(false);
             return Task::none();
         }
+        if self.mailbox.clear_checked() {
+            return Task::none();
+        }
         self.update_reader(reader::Message::BackToList)
     }
 
@@ -957,7 +986,10 @@ impl cosmic::Application for AppModel {
             return Some(
                 widget::dialog()
                     .title(fl!("mail-delete-permanently"))
-                    .control(widget::text::body(fl!("mail-delete-permanently-confirm")))
+                    .control(widget::text::body(match self.permanent_delete.as_deref() {
+                        Some([_]) | None => fl!("mail-delete-permanently-confirm"),
+                        Some(ids) => fl!("mail-delete-permanently-confirm-many", count = ids.len()),
+                    }))
                     .secondary_action(
                         widget::button::standard(fl!("compose-cancel"))
                             .on_press(Message::ResolvePermanentDelete(false)),
@@ -1166,6 +1198,19 @@ impl AppModel {
                 Message::Accounts(accounts::Message::SubmitCustomImapSmtp)
             }
             Action::SaveAccount => return Task::none(),
+            Action::SelectAll => {
+                self.mailbox.check_all(self.search.query());
+                return Task::none();
+            }
+            action if self.mailbox.has_multiple_checked() => {
+                let bulk = match action {
+                    Action::ToggleRead => BulkAction::ToggleRead,
+                    Action::ToggleStar => BulkAction::ToggleStar,
+                    Action::Move(folder) => BulkAction::Move(folder),
+                    _ => return Task::none(),
+                };
+                return self.bulk(bulk);
+            }
             action => {
                 let Some(mail) = self.mailbox.selected() else {
                     return Task::none();
@@ -1243,6 +1288,19 @@ impl AppModel {
                 return self.select(selection);
             }
             mailbox::Message::Select(id) => {
+                let extend = if self.modifiers.control() {
+                    Some(mailbox::Extend::Toggle)
+                } else if self.modifiers.shift() {
+                    Some(mailbox::Extend::Range)
+                } else {
+                    None
+                };
+                if let Some(extend) = extend {
+                    self.mailbox
+                        .extend_selection(&id, extend, self.search.query());
+                    return Task::none();
+                }
+                self.mailbox.clear_checked();
                 let Some(index) = self.mailbox.message_index(&id) else {
                     return Task::none();
                 };
@@ -1384,7 +1442,7 @@ impl AppModel {
             RowAction::Change(change) => self.change_mail(id, change),
             RowAction::ConfirmPermanentDelete => {
                 if self.mailbox.folder() == mailbox::Folder::Trash {
-                    self.permanent_delete = Some(id);
+                    self.permanent_delete = Some(vec![id]);
                 }
                 Task::none()
             }

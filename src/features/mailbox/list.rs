@@ -152,7 +152,7 @@ impl Mailbox {
                         .class(cosmic::theme::Button::ListItem(card_radius))
                         .width(Length::Fill)
                         .padding(10)
-                        .selected(self.selected == Some(entry.index))
+                        .selected(self.selected == Some(entry.index) || self.is_checked(&mail.id))
                         .on_press(Message::Select(mail.id.clone()));
                     let row: Element<_> = widget::container(self.row_menu(button, mail, window_id))
                         .width(Length::Fill)

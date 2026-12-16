@@ -35,11 +35,11 @@ starred-folder = Stjärnmärkta
 folder-delete = Ta bort mapp
 folder-delete-title = Ta bort mappen?
 folder-delete-confirm = { $count ->
-    [0] Ta bort den tomma mappen ”{ $name }”? Det går inte att ångra.
-    [one] Ta bort mappen ”{ $name }” och dess meddelande? Det går inte att ångra.
-   *[other] Ta bort mappen ”{ $name }” och dess { $count } meddelanden? Det går inte att ångra.
+    [0] Ta bort den tomma mappen ”{ $name }”? Detta går inte att ångra.
+    [one] Ta bort mappen ”{ $name }” och dess meddelande? Detta går inte att ångra.
+   *[other] Ta bort mappen ”{ $name }” och dess { $count } meddelanden? Detta går inte att ångra.
 }
-folder-delete-confirm-unknown = Ta bort mappen ”{ $name }” och alla dess meddelanden? Det går inte att ångra.
+folder-delete-confirm-unknown = Ta bort mappen ”{ $name }” och alla dess meddelanden? Detta går inte att ångra.
 folder-delete-has-subfolders = Det går inte att ta bort en mapp med undermappar
 folder-delete-protected = Den här mappen kan inte tas bort
 folder-delete-failed = Det gick inte att ta bort mappen: { $error }
@@ -231,6 +231,10 @@ reply-attribution = { $sender } skrev:
 
 mail-delete-permanently = Ta bort permanent
 mail-delete-permanently-confirm = Radera det här meddelandet permanent från papperskorgen? Detta går inte att ångra.
+mail-delete-permanently-confirm-many = Radera dessa { $count } meddelanden permanent från papperskorgen? Detta går inte att ångra.
+bulk-selected = { $count } meddelanden markerade
+bulk-clear = Avmarkera
+shortcut-select-all = Markera alla meddelanden
 mail-permanent-delete-unsupported = Denna e-postserver stöder inte permanent borttagning av ett enskilt meddelande från Papperskorgen.
 
 mail-expand-thread = Expandera tråd

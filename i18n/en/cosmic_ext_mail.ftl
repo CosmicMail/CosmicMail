@@ -250,6 +250,10 @@ reply-attribution = { $sender } wrote:
 
 mail-delete-permanently = Delete permanently
 mail-delete-permanently-confirm = Permanently delete this message from Trash? This cannot be undone.
+mail-delete-permanently-confirm-many = Permanently delete these { $count } messages from Trash? This cannot be undone.
+bulk-selected = { $count } messages selected
+bulk-clear = Clear selection
+shortcut-select-all = Select all messages
 mail-permanent-delete-unsupported = This mail server does not support permanently deleting a single message from Trash.
 
 mail-expand-thread = Expand thread

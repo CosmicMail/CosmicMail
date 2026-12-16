@@ -7,10 +7,12 @@ mod list;
 mod model;
 mod notifications;
 pub mod remote;
+mod selection;
 mod threads;
 
 pub use actions::Change;
 pub use list::{ComposeAction, RowAction};
+pub use selection::Extend;
 pub use model::{Contact, CustomFolder, Folder, Mail, MailId, Removal, dedupe_by_message_id};
 pub(crate) use remote::custom_folders;
 
@@ -108,6 +110,10 @@ pub struct Mailbox {
     unread: HashMap<Place, u32>,
     /// The list shows only unread messages.
     unread_only: bool,
+    /// Messages checked for a bulk action, in the order they were checked.
+    checked: Vec<MailId>,
+    /// Where a Shift+click range starts.
+    anchor: Option<MailId>,
 }
 
 struct Page {
@@ -189,6 +195,8 @@ impl Mailbox {
             pending_changes: Vec::new(),
             unread: HashMap::new(),
             unread_only: false,
+            checked: Vec::new(),
+            anchor: None,
         }
     }
 
@@ -477,6 +485,7 @@ impl Mailbox {
         }
         self.nav.activate(id);
         self.place = Some(place);
+        self.clear_checked();
         true
     }
 
@@ -596,6 +605,9 @@ impl Mailbox {
         self.place = open.and_then(|id| self.nav.data::<Place>(id).copied());
         if let Some(id) = open {
             self.nav.activate(id);
+        }
+        if self.place != previous {
+            self.clear_checked();
         }
         self.place != previous
     }
@@ -1150,6 +1162,96 @@ mod tests {
             .collect();
         assert_eq!(folders[..2], [Folder::Inbox, Folder::Starred]);
         assert!(!mailbox.unread_folders(work.id).contains(&Folder::Starred));
+    }
+
+    /// A loaded Inbox holding `count` messages, newest (uid 1) first.
+    fn inbox_with(count: u32) -> Mailbox {
+        let mut mailbox = Mailbox::new();
+        mailbox.status = Status::Loaded;
+        mailbox.place = Some(Place {
+            account: uuid::Uuid::nil(),
+            folder: Folder::Inbox,
+        });
+        mailbox.contents.messages = (1..=count).map(|uid| mail(uid, "Message")).collect();
+        mailbox
+    }
+
+    fn checked_uids(mailbox: &Mailbox) -> Vec<u32> {
+        mailbox.checked().iter().map(|mail| mail.id.uid).collect()
+    }
+
+    #[test]
+    fn ctrl_and_shift_click_build_the_checked_set() {
+        let mut mailbox = inbox_with(5);
+        let id = |mailbox: &Mailbox, index: usize| mailbox.contents.messages[index].id.clone();
+        assert!(mailbox.set_selection(Some(0)));
+
+        // The first Ctrl+click adds to the open message.
+        let third = id(&mailbox, 2);
+        mailbox.extend_selection(&third, Extend::Toggle, "");
+        assert_eq!(checked_uids(&mailbox), [1, 3]);
+        assert!(mailbox.has_multiple_checked());
+        // Ctrl+clicking it again removes it.
+        mailbox.extend_selection(&third, Extend::Toggle, "");
+        assert_eq!(checked_uids(&mailbox), [1]);
+        assert!(!mailbox.has_multiple_checked());
+
+        // Shift+click checks from the last Ctrl+click to the clicked message,
+        // whichever way round, and a second Shift+click moves the far end.
+        let second = id(&mailbox, 1);
+        mailbox.extend_selection(&second, Extend::Toggle, "");
+        let fifth = id(&mailbox, 4);
+        mailbox.extend_selection(&fifth, Extend::Range, "");
+        assert_eq!(checked_uids(&mailbox), [2, 3, 4, 5]);
+        let first = id(&mailbox, 0);
+        mailbox.extend_selection(&first, Extend::Range, "");
+        assert_eq!(checked_uids(&mailbox), [1, 2]);
+
+        // Opening another folder starts afresh.
+        assert!(mailbox.clear_checked());
+        assert!(!mailbox.clear_checked());
+    }
+
+    #[test]
+    fn select_all_follows_filters_and_escape_clears() {
+        let mut mailbox = inbox_with(4);
+        mailbox.contents.messages[1].unread = true;
+        mailbox.contents.messages[3].unread = true;
+        mailbox.contents.messages[3].subject = "Invoice".into();
+
+        mailbox.check_all("");
+        assert_eq!(checked_uids(&mailbox), [1, 2, 3, 4]);
+        mailbox.check_all("Invoice");
+        assert_eq!(checked_uids(&mailbox), [4], "search narrows Ctrl+A");
+        let _ = mailbox.set_unread_only(true);
+        mailbox.check_all("");
+        assert_eq!(checked_uids(&mailbox), [2, 4], "the unread filter narrows Ctrl+A");
+
+        assert!(mailbox.clear_checked(), "Esc clears the checked messages");
+        assert!(mailbox.checked().is_empty());
+    }
+
+    #[test]
+    fn bulk_changes_apply_to_each_checked_message_and_roll_back_individually() {
+        let mut mailbox = inbox_with(3);
+        mailbox.check_all("");
+        let ids: Vec<MailId> = mailbox.checked().iter().map(|mail| mail.id.clone()).collect();
+
+        // A bulk archive starts one change per checked message.
+        for id in &ids {
+            assert_eq!(
+                mailbox.begin_change(id, Change::Move(Folder::Archive)),
+                ChangeStart::Send
+            );
+        }
+        assert!(mailbox.contents.messages.is_empty());
+
+        // The server refuses one of them: only that one comes back.
+        mailbox.finish_change(&ids[0], true);
+        mailbox.finish_change(&ids[1], false);
+        mailbox.finish_change(&ids[2], true);
+        let left: Vec<u32> = mailbox.contents.messages.iter().map(|mail| mail.id.uid).collect();
+        assert_eq!(left, [2]);
     }
 
     #[test]
