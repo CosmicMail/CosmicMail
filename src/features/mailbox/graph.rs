@@ -100,6 +100,46 @@ fn folder_name(folder: Folder) -> Option<&'static str> {
     }
 }
 
+/// The unread counts of an account's `folders`, from each folder's
+/// `unreadItemCount`. A folder the mailbox lacks is left out; `None` if the
+/// account could not be reached.
+pub(super) async fn unread_counts(
+    account_id: uuid::Uuid,
+    folders: Vec<Folder>,
+) -> Option<Vec<(Folder, u32)>> {
+    let counts = with_client(account_id, move |client| {
+        let mut counts = Vec::with_capacity(folders.len());
+        for &folder in &folders {
+            let Some(name) = folder_name(folder) else {
+                continue;
+            };
+            match client.mail_folder_get(name) {
+                Ok(output) => {
+                    if let Some(unread) = output.response.unread_item_count {
+                        counts.push((folder, u32::try_from(unread).unwrap_or(u32::MAX)));
+                    }
+                }
+                Err(error) => {
+                    let error = GraphError::from(error);
+                    if error.status() != Some(404) {
+                        return Err(error);
+                    }
+                }
+            }
+        }
+        Ok(counts)
+    })
+    .await;
+    match counts {
+        Ok(counts) => Some(counts),
+        Err(GraphError::Request(error)) => {
+            eprintln!("mail: Microsoft Graph unread counts: {error}");
+            None
+        }
+        Err(_) => None,
+    }
+}
+
 pub(super) async fn sync(
     account: Account,
     folder: Folder,

@@ -4,6 +4,27 @@ use super::{Mail, MailId, SortOrder};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
+/// Which messages the list shows.
+pub struct Filter<'a> {
+    /// Search words; each must appear in the sender, address or subject.
+    pub query: &'a str,
+    /// Only unread messages.
+    pub unread_only: bool,
+    /// A message to show even if it no longer matches: the open one, so
+    /// reading it with the unread filter on doesn't make it vanish.
+    pub keep: Option<usize>,
+}
+
+impl Filter<'_> {
+    fn shows_all(&self) -> bool {
+        !self.unread_only && self.query.trim().is_empty()
+    }
+
+    fn shows(&self, index: usize, mail: &Mail) -> bool {
+        (!self.unread_only || mail.unread || self.keep == Some(index)) && mail.matches(self.query)
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct ThreadHeaders {
     pub message_id: Option<String>,
@@ -96,11 +117,11 @@ impl Threads {
         &self,
         messages: &'a [Mail],
         order: SortOrder,
-        query: &str,
+        filter: &Filter<'_>,
         expanded: &HashSet<MailId>,
     ) -> Vec<ThreadRow<'a>> {
         let oldest_first = order == SortOrder::OldestFirst;
-        let show_all = query.trim().is_empty();
+        let show_all = filter.shows_all();
         let mut rows = Vec::with_capacity(self.groups.len());
         for position in 0..self.groups.len() {
             let group = &self.groups[if oldest_first {
@@ -116,7 +137,7 @@ impl Threads {
                         position
                     }]
                 })
-                .filter(|&index| show_all || messages[index].matches(query));
+                .filter(|&index| show_all || filter.shows(index, &messages[index]));
             let mut members = matches.clone();
             let Some(index) = members.next() else {
                 continue;

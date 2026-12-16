@@ -617,6 +617,85 @@ pub(crate) async fn custom_folders(accounts: Vec<Account>) -> Vec<CustomFolder> 
     lists.into_iter().flatten().flatten().collect()
 }
 
+/// The unread counts of each account's `folders`, fetched with a few
+/// accounts at a time. Accounts that cannot be reached are left out, so
+/// their last known counts stay.
+pub(crate) async fn unread_counts(
+    targets: Vec<(Account, Vec<Folder>)>,
+) -> Vec<(uuid::Uuid, Vec<(Folder, u32)>)> {
+    stream::iter(targets.into_iter().filter(|(_, folders)| !folders.is_empty()).map(
+        |(account, folders)| async move {
+            let id = account.id;
+            let counts = if account.microsoft_graph {
+                super::graph::unread_counts(id, folders).await
+            } else {
+                accounts::with_imap(account, move |session| imap_unread_counts(session, &folders))
+                    .await
+                    .ok()
+            };
+            counts.map(|counts| (id, counts))
+        },
+    ))
+    .buffer_unordered(4)
+    .filter_map(std::future::ready)
+    .collect()
+    .await
+}
+
+/// Asks the server for each folder's number of unseen messages with
+/// `STATUS (UNSEEN)`. A folder the server lacks or refuses is left out.
+fn imap_unread_counts(
+    session: &mut imap::Session<impl std::io::Read + std::io::Write>,
+    folders: &[Folder],
+) -> Result<Vec<(Folder, u32)>, Error> {
+    use imap::types::{StatusAttribute, UnsolicitedResponse};
+
+    let needs_names = folders
+        .iter()
+        .any(|folder| !matches!(folder, Folder::Inbox | Folder::Custom(_)));
+    let names = if needs_names {
+        Some(
+            session
+                .list(Some(""), Some("*"))
+                .map_err(accounts::logged(Error::Folder, "IMAP folder list"))?,
+        )
+    } else {
+        None
+    };
+    let mut counts = Vec::with_capacity(folders.len());
+    for &folder in folders {
+        let path = match folder {
+            Folder::Inbox => "INBOX".to_owned(),
+            Folder::Custom(id) => id.get().path.clone(),
+            _ => match names.as_ref().and_then(|names| folder_name(names.iter(), folder)) {
+                Some(name) => name.to_owned(),
+                None => continue,
+            },
+        };
+        // The imap crate hands STATUS replies over as unsolicited responses.
+        // Drop any older ones so only this folder's reply is read.
+        while session.unsolicited_responses.try_recv().is_ok() {}
+        if session.status(&path, "(UNSEEN)").is_err() {
+            continue;
+        }
+        let unseen = std::iter::from_fn(|| session.unsolicited_responses.try_recv().ok())
+            .filter_map(|response| match response {
+                UnsolicitedResponse::Status { attributes, .. } => {
+                    attributes.iter().find_map(|attribute| match attribute {
+                        StatusAttribute::Unseen(count) => Some(*count),
+                        _ => None,
+                    })
+                }
+                _ => None,
+            })
+            .last();
+        if let Some(unseen) = unseen {
+            counts.push((folder, unseen));
+        }
+    }
+    Ok(counts)
+}
+
 fn custom_folders_in<'a>(
     account: uuid::Uuid,
     names: impl Iterator<Item = &'a Name> + Clone,
