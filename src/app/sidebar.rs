@@ -51,12 +51,16 @@ pub fn view(
                 icon,
                 indent,
                 active,
+                unread,
             } => {
-                let content = widget::row::with_capacity(2)
+                let mut content = widget::row::with_capacity(3)
                     .push(widget::icon::from_name(icon).size(16))
-                    .push(widget::text::body(label))
+                    .push(widget::text::body(label).width(Length::Fill))
                     .align_y(Alignment::Center)
                     .spacing(spacing.space_s);
+                if unread > 0 {
+                    content = content.push(widget::text::caption_heading(unread.to_string()));
+                }
                 column = column.push(
                     widget::button::custom(content)
                         .width(Length::Fill)

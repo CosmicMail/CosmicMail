@@ -73,10 +73,12 @@ impl Mailbox {
                     && page.drafts.is_empty()
                     && !self.syncing
                 {
-                    let empty = if query.trim().is_empty() {
-                        fl!("folder-empty")
-                    } else {
+                    let empty = if !query.trim().is_empty() {
                         fl!("no-results")
+                    } else if self.unread_only {
+                        fl!("no-unread")
+                    } else {
+                        fl!("folder-empty")
                     };
                     rows = rows.push(widget::text::body(empty));
                 }
@@ -96,20 +98,15 @@ impl Mailbox {
                         .summary
                         .as_ref()
                         .map_or(mail.flagged, |thread| thread.flagged);
-                    let sender = if unread {
-                        format!("• {}", mail.sender)
-                    } else {
-                        mail.sender.to_owned()
-                    };
-                    let line =
-                        widget::row::with_capacity(3)
-                            .push(widget::text::body(sender).width(Length::Fill))
-                            .push_maybe(flagged.then(|| {
-                                widget::icon::from_name("starred-symbolic").size(16).icon()
-                            }))
-                            .push(widget::text::caption(mail.display_time()))
-                            .align_y(cosmic::iced::Alignment::Center)
-                            .spacing(4);
+                    let line = widget::row::with_capacity(4)
+                        .push(widget::text::body(mail.sender.as_str()).width(Length::Fill))
+                        .push_maybe(flagged.then(|| {
+                            widget::icon::from_name("starred-symbolic").size(16).icon()
+                        }))
+                        .push(widget::text::caption(mail.display_time()))
+                        .push_maybe(unread.then(unread_dot))
+                        .align_y(cosmic::iced::Alignment::Center)
+                        .spacing(4);
                     let subject = if unread {
                         widget::text::body(mail.subject.as_str()).font(cosmic::font::bold())
                     } else {
@@ -190,9 +187,16 @@ impl Mailbox {
         let sort_index = SortOrder::ALL
             .iter()
             .position(|&order| order == self.sort_order);
-        let header = widget::row::with_capacity(3)
+        let header = widget::row::with_capacity(4)
             .spacing(8)
             .push(widget::text::title3(self.folder().label()).width(Length::Fill))
+            .push(
+                widget::button::icon(widget::icon::from_name("mail-unread-symbolic"))
+                    .label(fl!("filter-unread"))
+                    .selected(self.unread_only)
+                    .tooltip(fl!("filter-unread-tooltip"))
+                    .on_press(Message::ToggleUnreadOnly),
+            )
             .push(widget::dropdown(
                 SortOrder::ALL.map(SortOrder::label).to_vec(),
                 sort_index,
@@ -409,4 +413,21 @@ impl Widget<Message, cosmic::Theme, cosmic::Renderer> for ThreadConnector {
             );
         }
     }
+}
+
+/// The accent-coloured dot that marks an unread message.
+fn unread_dot<'a>() -> Element<'a, Message> {
+    const SIZE: f32 = 8.0;
+    widget::container(widget::space::horizontal().width(SIZE))
+        .width(SIZE)
+        .height(SIZE)
+        .style(|theme: &cosmic::Theme| cosmic::iced::widget::container::Style {
+            background: Some(theme.cosmic().accent_color().into()),
+            border: cosmic::iced::Border {
+                radius: (SIZE / 2.0).into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .into()
 }

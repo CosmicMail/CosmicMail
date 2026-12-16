@@ -19,8 +19,11 @@ use cosmic::iced::{
     widget::scrollable,
 };
 use cosmic::widget::{self, nav_bar};
-use std::{cell::RefCell, collections::HashSet};
-use threads::{ThreadRow, Threads};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+};
+use threads::{Filter, ThreadRow, Threads};
 
 const MESSAGES_PER_PAGE: usize = 50;
 pub const CONTENT_GUTTER: u16 = 8;
@@ -38,6 +41,7 @@ pub enum Message {
     ResumeDraft(uuid::Uuid),
     Refresh,
     Sort(SortOrder),
+    ToggleUnreadOnly,
     AddAccount,
     Cached(u64, Option<remote::FolderContents>),
     Loaded(u64, remote::FolderContents),
@@ -46,7 +50,7 @@ pub enum Message {
 }
 
 /// A folder of one account: what a sidebar entry opens.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Place {
     pub account: uuid::Uuid,
     pub folder: Folder,
@@ -63,6 +67,8 @@ pub enum SidebarRow {
         icon: &'static str,
         indent: u16,
         active: bool,
+        /// Unread messages in the folder, if the sidebar shows its count.
+        unread: u32,
     },
 }
 
@@ -95,6 +101,10 @@ pub struct Mailbox {
     threads: RefCell<Option<Threads>>,
     expanded_threads: HashSet<MailId>,
     pending_changes: Vec<actions::PendingChange>,
+    /// The server's count of unread messages, per folder that shows one.
+    unread: HashMap<Place, u32>,
+    /// The list shows only unread messages.
+    unread_only: bool,
 }
 
 struct Page {
@@ -174,6 +184,8 @@ impl Mailbox {
             threads: RefCell::new(None),
             expanded_threads: HashSet::new(),
             pending_changes: Vec::new(),
+            unread: HashMap::new(),
+            unread_only: false,
         }
     }
 
@@ -430,6 +442,7 @@ impl Mailbox {
                         icon: place.folder.icon(),
                         indent: self.nav.indent(*id).unwrap_or(0),
                         active: self.place == Some(*place),
+                        unread: self.unread.get(place).copied().unwrap_or(0),
                     })
                 }
             })
@@ -478,6 +491,32 @@ impl Mailbox {
     pub fn set_custom_folders(&mut self, folders: Vec<CustomFolder>) -> bool {
         self.custom_folders = folders;
         self.rebuild()
+    }
+
+    /// The folders of `account` whose unread count the sidebar shows.
+    pub fn unread_folders(&self, account: uuid::Uuid) -> Vec<Folder> {
+        self.nav
+            .iter()
+            .filter_map(|id| self.nav.data::<Place>(id))
+            .filter(|place| place.account == account && place.folder.shows_unread())
+            .map(|place| place.folder)
+            .collect()
+    }
+
+    /// Stores fresh unread counts for the accounts in `counts`, replacing
+    /// theirs and keeping the last known counts of the others.
+    pub fn set_unread(&mut self, counts: Vec<(uuid::Uuid, Vec<(Folder, u32)>)>) {
+        for (account, folders) in counts {
+            self.unread.retain(|place, _| place.account != account);
+            self.unread.extend(
+                folders
+                    .into_iter()
+                    .map(|(folder, count)| (Place { account, folder }, count)),
+            );
+        }
+        let accounts = &self.accounts;
+        self.unread
+            .retain(|place, _| accounts.iter().any(|(id, _)| *id == place.account));
     }
 
     /// Rebuilds the sidebar: per account, its address, the standard folders
@@ -681,6 +720,18 @@ impl Mailbox {
         self.reset_page()
     }
 
+    pub fn unread_only(&self) -> bool {
+        self.unread_only
+    }
+
+    pub fn set_unread_only(&mut self, unread_only: bool) -> cosmic::Task<Message> {
+        if self.unread_only == unread_only {
+            return cosmic::Task::none();
+        }
+        self.unread_only = unread_only;
+        self.reset_page()
+    }
+
     fn invalidate_threads(&mut self) {
         self.threads.get_mut().take();
     }
@@ -697,10 +748,15 @@ impl Mailbox {
         {
             *threads = Some(Threads::new(messages));
         }
+        let filter = Filter {
+            query,
+            unread_only: self.unread_only,
+            keep: self.selected,
+        };
         threads
             .as_ref()
             .unwrap()
-            .rows(messages, self.sort_order, query, &self.expanded_threads)
+            .rows(messages, self.sort_order, &filter, &self.expanded_threads)
     }
 
     pub fn toggle_thread(&mut self, key: MailId, query: &str) -> Option<usize> {
@@ -991,6 +1047,35 @@ mod tests {
         assert!(mailbox.set_selection(Some(2)));
         assert_eq!(mailbox.toggle_thread(key, ""), Some(0));
         assert_eq!(mailbox.thread_rows("").len(), 3);
+    }
+
+    #[test]
+    fn unread_filter_keeps_the_open_message_until_another_is_opened() {
+        let mut mailbox = Mailbox::new();
+        mailbox.status = Status::Loaded;
+        let mut unread = mail(1, "Unread");
+        unread.unread = true;
+        let read = mail(2, "Read");
+        let mut other = mail(3, "Other unread");
+        other.unread = true;
+        mailbox.contents.messages = vec![unread, read, other];
+        let shown = |mailbox: &Mailbox, query: &str| -> Vec<usize> {
+            mailbox.thread_rows(query).iter().map(|row| row.index).collect()
+        };
+
+        let _ = mailbox.set_unread_only(true);
+        assert_eq!(shown(&mailbox, ""), [0, 2]);
+        assert_eq!(shown(&mailbox, "Other"), [2], "search still applies");
+
+        // Opening and reading a message keeps it listed while it is open.
+        assert!(mailbox.set_selection(Some(0)));
+        mailbox.contents.messages[0].unread = false;
+        assert_eq!(shown(&mailbox, ""), [0, 2]);
+        assert!(mailbox.set_selection(Some(2)));
+        assert_eq!(shown(&mailbox, ""), [2]);
+
+        let _ = mailbox.set_unread_only(false);
+        assert_eq!(shown(&mailbox, ""), [0, 1, 2]);
     }
 
     #[test]

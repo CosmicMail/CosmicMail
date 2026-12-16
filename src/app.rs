@@ -102,6 +102,7 @@ pub enum Message {
     ConfigUpdated(Config),
     #[cfg(target_os = "linux")]
     Tray(tray::Event),
+    UnreadCounts(Vec<(uuid::Uuid, Vec<(mailbox::Folder, u32)>)>),
 }
 
 pub struct AppModel {
@@ -128,6 +129,10 @@ pub struct AppModel {
     checking_inbox: bool,
     inbox_check_failed: bool,
     inbox_retry_at: tokio::time::Instant,
+    /// Unread counts are being fetched.
+    counting_unread: bool,
+    /// Something changed while they were fetched; fetch them again after.
+    unread_stale: bool,
 }
 
 pub struct Flags;
@@ -216,6 +221,8 @@ impl cosmic::Application for AppModel {
             checking_inbox: false,
             inbox_check_failed: false,
             inbox_retry_at: tokio::time::Instant::now(),
+            counting_unread: false,
+            unread_stale: false,
         };
         let open = app.open_window();
         let load = app.reload_mail();
@@ -445,7 +452,11 @@ impl cosmic::Application for AppModel {
                 return if before == after {
                     Task::none()
                 } else {
-                    Task::batch([self.reload_mail(), self.discover_folders()])
+                    Task::batch([
+                        self.reload_mail(),
+                        self.discover_folders(),
+                        self.refresh_unread(),
+                    ])
                 };
             }
             Message::Search(message) => return self.update_search(message),
@@ -582,10 +593,18 @@ impl cosmic::Application for AppModel {
             Message::CheckInbox => {
                 return Task::batch([
                     self.check_inbox(),
+                    self.refresh_unread(),
                     Task::perform(accounts::enabled_ids(), |result| {
                         Message::AccountsAvailability(result).into()
                     }),
                 ]);
+            }
+            Message::UnreadCounts(counts) => {
+                self.counting_unread = false;
+                self.mailbox.set_unread(counts);
+                if std::mem::take(&mut self.unread_stale) {
+                    return self.refresh_unread();
+                }
             }
             Message::InboxChecked(success) => {
                 self.checking_inbox = false;
@@ -648,9 +667,12 @@ impl cosmic::Application for AppModel {
                 let usable = self.accounts.usable_vec();
                 folders.retain(|folder| usable.iter().any(|a| a.id == folder.account));
                 let accounts_changed = self.mailbox.set_accounts(&usable);
-                if self.mailbox.set_custom_folders(folders) || accounts_changed {
-                    return self.reload_mail();
-                }
+                let reload = if self.mailbox.set_custom_folders(folders) || accounts_changed {
+                    self.reload_mail()
+                } else {
+                    Task::none()
+                };
+                return Task::batch([reload, self.refresh_unread()]);
             }
             Message::SendAsInput(account, text) => {
                 self.send_as_inputs.insert(account, (text, false));
@@ -1123,6 +1145,7 @@ impl AppModel {
                     outcome.task.map(|message| Message::List(message).into()),
                     toast,
                     reader,
+                    self.refresh_unread(),
                 ]);
             }
             mailbox::Message::RowAction(id, action) => return self.update_row(id, action),
@@ -1196,6 +1219,16 @@ impl AppModel {
                         self.mailbox
                             .selection_for(self.search.query(), self.composer.draft_count(self.mailbox.account())),
                     ),
+                    scroll.map(|message| Message::List(message).into()),
+                ]);
+            }
+            mailbox::Message::ToggleUnreadOnly => {
+                let scroll = self.mailbox.set_unread_only(!self.mailbox.unread_only());
+                return Task::batch([
+                    self.select(self.mailbox.selection_for(
+                        self.search.query(),
+                        self.composer.draft_count(self.mailbox.account()),
+                    )),
                     scroll.map(|message| Message::List(message).into()),
                 ]);
             }
@@ -1446,6 +1479,33 @@ impl AppModel {
                 Message::InboxChecked(success).into()
             }),
         ])
+    }
+
+    /// Fetches the unread count of every folder that shows one. If a fetch
+    /// is already running, fetches again once it finishes.
+    fn refresh_unread(&mut self) -> Task<Message> {
+        if self.counting_unread {
+            self.unread_stale = true;
+            return Task::none();
+        }
+        let targets: Vec<_> = self
+            .accounts
+            .usable_vec()
+            .into_iter()
+            .map(|account| {
+                let folders = self.mailbox.unread_folders(account.id);
+                (account, folders)
+            })
+            .collect();
+        if targets.is_empty() {
+            // Drops the counts of removed accounts.
+            self.mailbox.set_unread(Vec::new());
+            return Task::none();
+        }
+        self.counting_unread = true;
+        Task::perform(mailbox::remote::unread_counts(targets), |counts| {
+            Message::UnreadCounts(counts).into()
+        })
     }
 
     fn discover_folders(&self) -> Task<Message> {
