@@ -16,6 +16,8 @@ appdata := appid + '.metainfo.xml'
 desktop := appid + '.desktop'
 # Application's icon.
 icon-svg := appid + '.svg'
+# Monochrome icon for the panel's tray.
+icon-symbolic := appid + '-symbolic.svg'
 
 # Install destinations
 base-dir := absolute_path(clean(rootdir / prefix))
@@ -24,6 +26,7 @@ bin-dst := base-dir / 'bin' / name
 desktop-dst := base-dir / 'share' / 'applications' / desktop
 icons-dst := base-dir / 'share' / 'icons' / 'hicolor'
 icon-svg-dst := icons-dst / 'scalable' / 'apps' / icon-svg
+icon-symbolic-dst := icons-dst / 'symbolic' / 'apps' / icon-symbolic
 
 # Default recipe which runs `just build-release`
 default: build-release
@@ -71,10 +74,11 @@ install:
     install -Dm0644 {{ 'target' / 'xdgen' / 'app.desktop' }} {{desktop-dst}}
     install -Dm0644 {{ 'target' / 'xdgen' / 'app.metainfo.xml' }} {{appdata-dst}}
     install -Dm0644 {{ 'resources' / 'icons' / 'hicolor' / 'scalable' / 'apps' / 'icon.svg' }} {{icon-svg-dst}}
+    install -Dm0644 {{ 'resources' / 'icons' / 'hicolor' / 'symbolic' / 'apps' / 'icon-symbolic.svg' }} {{icon-symbolic-dst}}
 
 # Uninstalls installed files
 uninstall:
-    rm {{bin-dst}} {{desktop-dst}} {{icon-svg-dst}}
+    rm {{bin-dst}} {{desktop-dst}} {{icon-svg-dst}} {{icon-symbolic-dst}}
 
 # Vendor dependencies locally
 vendor:
@@ -170,6 +174,7 @@ appimage:
     cargo build --locked --release --target-dir "{{cargo-target-dir}}"
     install -Dm644 target/xdgen/app.metainfo.xml "$tools/AppDir/usr/share/metainfo/{{appid}}.metainfo.xml"
     install -Dm644 resources/icons/hicolor/scalable/apps/icon.svg "$tools/{{appid}}.svg"
+    install -Dm644 resources/icons/hicolor/symbolic/apps/icon-symbolic.svg "$tools/AppDir/usr/share/icons/hicolor/symbolic/apps/{{appid}}-symbolic.svg"
     install -Dm644 target/xdgen/app.desktop "$tools/{{desktop}}"
     desktop-file-validate "$tools/{{desktop}}"
     APPIMAGE_EXTRACT_AND_RUN=1 "$tools/linuxdeploy" --appdir "$tools/AppDir" \

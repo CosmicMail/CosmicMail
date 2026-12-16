@@ -118,6 +118,7 @@ mail-status-no-accounts = Inga e-postkonton
 mail-status-sync-failed = Viss e-post kunde inte synkroniseras
 mail-status-inbox-failed = Kunde inte kontrollera inkorgen
 mail-quit = Avsluta Mail
+tray-open = Öppna Mail
 mail-new-notification = Nytt mail
 mail-new-notification-count = { $count ->
     [one] Ett nytt meddelande

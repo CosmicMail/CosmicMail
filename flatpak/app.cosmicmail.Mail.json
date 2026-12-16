@@ -13,6 +13,7 @@
     "--device=dri",
     "--talk-name=com.system76.CosmicSettingsDaemon",
     "--talk-name=com.system76.CosmicSettingsDaemon.*",
+    "--talk-name=org.kde.StatusNotifierWatcher",
     "--filesystem=xdg-config/cosmic:ro"
   ],
   "build-options": {
@@ -34,7 +35,8 @@
         "install -Dm0755 target/release/cosmic-ext-mail /app/bin/cosmic-ext-mail",
         "install -Dm0644 target/xdgen/app.desktop /app/share/applications/app.cosmicmail.Mail.desktop",
         "install -Dm0644 target/xdgen/app.metainfo.xml /app/share/metainfo/app.cosmicmail.Mail.metainfo.xml",
-        "install -Dm0644 resources/icons/hicolor/scalable/apps/icon.svg /app/share/icons/hicolor/scalable/apps/app.cosmicmail.Mail.svg"
+        "install -Dm0644 resources/icons/hicolor/scalable/apps/icon.svg /app/share/icons/hicolor/scalable/apps/app.cosmicmail.Mail.svg",
+        "install -Dm0644 resources/icons/hicolor/symbolic/apps/icon-symbolic.svg /app/share/icons/hicolor/symbolic/apps/app.cosmicmail.Mail-symbolic.svg"
       ],
       "sources": [
         {
