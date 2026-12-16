@@ -32,6 +32,17 @@ sent = Spara
 archive-folder = Arkiv
 trash-folder = Papperskorg
 starred-folder = Stjärnmärkta
+folder-delete = Ta bort mapp
+folder-delete-title = Ta bort mappen?
+folder-delete-confirm = { $count ->
+    [0] Ta bort den tomma mappen ”{ $name }”? Det går inte att ångra.
+    [one] Ta bort mappen ”{ $name }” och dess meddelande? Det går inte att ångra.
+   *[other] Ta bort mappen ”{ $name }” och dess { $count } meddelanden? Det går inte att ångra.
+}
+folder-delete-confirm-unknown = Ta bort mappen ”{ $name }” och alla dess meddelanden? Det går inte att ångra.
+folder-delete-has-subfolders = Det går inte att ta bort en mapp med undermappar
+folder-delete-protected = Den här mappen kan inte tas bort
+folder-delete-failed = Det gick inte att ta bort mappen: { $error }
 reply = Svara
 back-to-list = Tillbaka till meddelanden
 select-message = Välj ett meddelande

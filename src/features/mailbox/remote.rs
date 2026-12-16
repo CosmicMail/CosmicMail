@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
 use super::{
-    Change, Contact, CustomFolder, Folder, Mail, MailId,
+    Change, Contact, CustomFolder, Folder, Mail, MailId, Removal,
     cache::{self, Cache, Snapshot},
 };
 use crate::{
@@ -829,6 +829,7 @@ fn custom_folders_in<'a>(
         .into_iter()
         .filter_map(|folder| folder_name(names.clone(), folder))
         .collect();
+    let all = names.clone();
     let mut folders: Vec<CustomFolder> = names
         .filter(|name| selectable(name))
         // Gmail's Starred folder: the app's own Starred view replaces it.
@@ -847,11 +848,105 @@ fn custom_folders_in<'a>(
                 account,
                 path: name.name().to_owned(),
                 label,
+                removal: removal(name, all.clone()),
             }
         })
         .collect();
     folders.sort_by_cached_key(|folder| folder.label.to_lowercase());
     folders
+}
+
+/// Whether a custom folder may be deleted: not if the server marks it as
+/// special (Gmail's All Mail and Important, for example) or if it has
+/// subfolders.
+fn removal<'a>(name: &Name, mut names: impl Iterator<Item = &'a Name>) -> Removal {
+    const SPECIAL_USE: [&str; 8] = [
+        "\\All",
+        "\\Archive",
+        "\\Drafts",
+        "\\Flagged",
+        "\\Important",
+        "\\Junk",
+        "\\Sent",
+        "\\Trash",
+    ];
+    if SPECIAL_USE
+        .iter()
+        .any(|attribute| has_attribute(name, attribute))
+    {
+        return Removal::Protected;
+    }
+    let children = name
+        .delimiter()
+        .filter(|delimiter| !delimiter.is_empty())
+        .map(|delimiter| format!("{}{delimiter}", name.name()));
+    let has_children = has_attribute(name, "\\HasChildren")
+        || children.is_some_and(|prefix| names.any(|other| other.name().starts_with(&prefix)));
+    if has_children {
+        Removal::HasSubfolders
+    } else {
+        Removal::Allowed
+    }
+}
+
+/// How many messages a custom folder holds, for the confirmation before
+/// deleting it. `None` if the server can't be asked.
+pub(crate) async fn folder_message_count(account: Account, folder: Folder) -> Option<u32> {
+    use imap::types::{StatusAttribute, UnsolicitedResponse};
+
+    let Folder::Custom(id) = folder else {
+        return None;
+    };
+    if account.microsoft_graph {
+        return None;
+    }
+    let path = id.get().path.clone();
+    accounts::with_imap(account, move |session| -> Result<Option<u32>, Error> {
+        while session.unsolicited_responses.try_recv().is_ok() {}
+        session
+            .status(&path, "(MESSAGES)")
+            .map_err(accounts::logged(Error::Folder, "IMAP"))?;
+        Ok(
+            std::iter::from_fn(|| session.unsolicited_responses.try_recv().ok())
+                .filter_map(|response| match response {
+                    UnsolicitedResponse::Status { attributes, .. } => {
+                        attributes.iter().find_map(|attribute| match attribute {
+                            StatusAttribute::Messages(count) => Some(*count),
+                            _ => None,
+                        })
+                    }
+                    _ => None,
+                })
+                .last(),
+        )
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// Deletes a custom folder, and the messages in it, on the server. Only
+/// folders whose [`Removal`] allows it are deleted.
+pub(crate) async fn delete_folder(account: Account, folder: Folder) -> Result<(), Error> {
+    let Folder::Custom(id) = folder else {
+        return Err(Error::ChangeFailed);
+    };
+    let custom = id.get();
+    if custom.removal != Removal::Allowed || account.microsoft_graph {
+        return Err(Error::ChangeFailed);
+    }
+    let path = custom.path.clone();
+    let cache = Cache::for_account(&account);
+    accounts::with_imap(account, move |session| -> Result<(), Error> {
+        session
+            .delete(&path)
+            .map_err(accounts::logged(Error::ChangeFailed, "IMAP folder delete"))?;
+        if let Some(cache) = cache {
+            cache.remove_snapshot(folder);
+        }
+        Ok(())
+    })
+    .await
 }
 
 /// Decodes IMAP's modified UTF-7 (RFC 3501 section 5.1.3) for display,
@@ -1294,6 +1389,7 @@ mod folder_tests {
                     account: uuid::Uuid::nil(),
                     path: path.into(),
                     label: path.into(),
+                    ..Default::default()
                 }
                 .intern(),
             )
@@ -1304,6 +1400,37 @@ mod folder_tests {
             move_destination(names.iter(), custom("Gone")),
             None,
             "a folder deleted on the server is no destination"
+        );
+    }
+
+    #[test]
+    fn special_use_folders_cannot_be_deleted() {
+        let folders = listed(concat!(
+            "* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n",
+            "* LIST (\\HasNoChildren \\All) \"/\" \"[Gmail]/All Mail\"\r\n",
+            "* LIST (\\HasNoChildren \\Important) \"/\" \"[Gmail]/Important\"\r\n",
+            "* LIST (\\HasChildren) \"/\" \"Projects\"\r\n",
+            "* LIST (\\HasNoChildren) \"/\" \"Projects/2026\"\r\n",
+            // No \\HasChildren attribute, but a subfolder is listed.
+            "* LIST () \"/\" \"Clients\"\r\n",
+            "* LIST () \"/\" \"Clients/Acme\"\r\n",
+            "* LIST (\\HasNoChildren) \"/\" \"Receipts\"\r\n",
+        ));
+        let removal: Vec<(&str, Removal)> = folders
+            .iter()
+            .map(|folder| (folder.path.as_str(), folder.removal))
+            .collect();
+        assert_eq!(
+            removal,
+            [
+                ("[Gmail]/All Mail", Removal::Protected),
+                ("[Gmail]/Important", Removal::Protected),
+                ("Clients", Removal::HasSubfolders),
+                ("Clients/Acme", Removal::Allowed),
+                ("Projects", Removal::HasSubfolders),
+                ("Projects/2026", Removal::Allowed),
+                ("Receipts", Removal::Allowed),
+            ]
         );
     }
 
@@ -1344,6 +1471,7 @@ mod folder_tests {
             account: uuid::Uuid::nil(),
             path: path.into(),
             label: path.into(),
+            ..Default::default()
         };
         let a = folder("Interned/A").intern();
         assert_eq!(a, folder("Interned/A").intern());

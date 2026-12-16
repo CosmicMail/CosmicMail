@@ -26,13 +26,27 @@ pub enum Folder {
 }
 
 /// A server folder that is not one of the standard folders.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct CustomFolder {
     pub account: Uuid,
     /// The server's folder name, used to select it.
     pub path: String,
     /// The folder's path for display, with " / " between levels.
     pub label: String,
+    /// Whether the folder may be deleted, and if not, why.
+    pub removal: Removal,
+}
+
+/// Whether a folder may be deleted from the sidebar.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Removal {
+    Allowed,
+    /// It has subfolders, which deleting it could take along or orphan.
+    HasSubfolders,
+    /// A standard folder, the Starred view, or one the server marks as
+    /// special, such as Gmail's All Mail.
+    #[default]
+    Protected,
 }
 
 /// A handle to a [`CustomFolder`], so [`Folder`] stays `Copy` like the
@@ -53,7 +67,7 @@ impl CustomFolder {
             .position(|known| known.account == self.account && known.path == self.path)
         {
             Some(index) => {
-                if folders[index].label != self.label {
+                if *folders[index] != self {
                     folders[index] = Arc::new(self);
                 }
                 index

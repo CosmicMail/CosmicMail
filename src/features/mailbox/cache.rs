@@ -67,6 +67,11 @@ impl Cache {
         serde_json::from_reader(BufReader::new(file)).ok()
     }
 
+    /// Forgets a folder's cached messages, as when the folder is deleted.
+    pub fn remove_snapshot(&self, folder: Folder) {
+        let _ = std::fs::remove_file(self.snapshot_path(folder));
+    }
+
     pub fn save_snapshot(&self, folder: Folder, snapshot: &Snapshot) -> io::Result<()> {
         atomic_write(&self.snapshot_path(folder), |writer| {
             serde_json::to_writer(writer, snapshot).map_err(io::Error::other)

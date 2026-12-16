@@ -69,6 +69,13 @@ pub enum Message {
     Reader(reader::Message),
     CloseToast(widget::ToastId),
     ResolvePermanentDelete(bool),
+    /// A folder row was clicked: open it as the sidebar does.
+    OpenFolder(nav_bar::Id),
+    /// "Delete folder" was chosen: ask to confirm.
+    RequestDeleteFolder(mailbox::Place),
+    FolderMessageCount(mailbox::Place, Option<u32>),
+    ResolveDeleteFolder(bool),
+    FolderDeleted(mailbox::Place, Result<(), mailbox::remote::Error>),
     MenuSurface(cosmic::surface::Action<Message>),
     OpenAccountSettings(uuid::Uuid),
     RowComposeLoaded {
@@ -119,6 +126,9 @@ pub struct AppModel {
     toasts: widget::Toasts<Message>,
     row_compose_request: Option<uuid::Uuid>,
     permanent_delete: Option<mailbox::MailId>,
+    /// A folder waiting for its deletion to be confirmed, with its number
+    /// of messages once the server reports it.
+    folder_delete: Option<(mailbox::Place, Option<u32>)>,
     search: Search,
     composer: Composer,
     /// Unsaved send-as text per account, and whether it failed to validate.
@@ -212,6 +222,7 @@ impl cosmic::Application for AppModel {
             toasts: widget::Toasts::new(Message::CloseToast),
             row_compose_request: None,
             permanent_delete: None,
+            folder_delete: None,
             search: Search::new(),
             composer,
             send_as_inputs: Default::default(),
@@ -507,6 +518,55 @@ impl cosmic::Application for AppModel {
                     return self.change_mail(id, mailbox::Change::DeletePermanently);
                 }
             }
+            Message::OpenFolder(id) => {
+                return Task::done(cosmic::Action::Cosmic(cosmic::app::Action::NavBar(id)));
+            }
+            Message::RequestDeleteFolder(place) => {
+                let Some(account) = self.usable_account(place.account) else {
+                    return Task::none();
+                };
+                self.folder_delete = Some((place, None));
+                return Task::perform(
+                    mailbox::remote::folder_message_count(account, place.folder),
+                    move |count| Message::FolderMessageCount(place, count).into(),
+                );
+            }
+            Message::FolderMessageCount(place, count) => {
+                if let Some((pending, known)) = &mut self.folder_delete
+                    && *pending == place
+                {
+                    *known = count;
+                }
+            }
+            Message::ResolveDeleteFolder(confirmed) => {
+                let Some((place, _)) = self.folder_delete.take() else {
+                    return Task::none();
+                };
+                let Some(account) = self.usable_account(place.account).filter(|_| confirmed)
+                else {
+                    return Task::none();
+                };
+                return Task::perform(
+                    mailbox::remote::delete_folder(account, place.folder),
+                    move |result| Message::FolderDeleted(place, result).into(),
+                );
+            }
+            Message::FolderDeleted(place, result) => {
+                if let Err(error) = result {
+                    return self.mail_action_error(fl!("folder-delete-failed", error = error.text()));
+                }
+                // Leave the deleted folder for its account's Inbox, rather
+                // than the first account's, before the folder list changes.
+                let was_open = self.mailbox.account() == Some(place.account)
+                    && self.mailbox.folder() == place.folder;
+                let reopen = if was_open && self.mailbox.open_inbox(place.account) {
+                    self.search.clear();
+                    self.reload_mail()
+                } else {
+                    Task::none()
+                };
+                return Task::batch([reopen, self.discover_folders(), self.refresh_unread()]);
+            }
             Message::CloseToast(id) => self.toasts.remove(id),
             Message::MenuSurface(action) => return cosmic::surface::surface_task(action),
             Message::Composer(message) => {
@@ -574,6 +634,7 @@ impl cosmic::Application for AppModel {
                     self.core.set_main_window_id(None);
                     self.reader.release_window();
                     self.permanent_delete = None;
+                    self.folder_delete = None;
                     self.row_compose_request = None;
                     self.mailbox.cancel_sync();
                     return self.check_inbox();
@@ -866,7 +927,7 @@ impl cosmic::Application for AppModel {
     }
 
     fn on_escape(&mut self) -> Task<Message> {
-        if self.permanent_delete.take().is_some() {
+        if self.permanent_delete.take().is_some() || self.folder_delete.take().is_some() {
             return Task::none();
         }
         if self.core.window.show_context
@@ -904,6 +965,27 @@ impl cosmic::Application for AppModel {
                     .primary_action(
                         widget::button::destructive(fl!("mail-delete-permanently"))
                             .on_press(Message::ResolvePermanentDelete(true)),
+                    )
+                    .into(),
+            );
+        }
+        if let Some((place, count)) = &self.folder_delete {
+            let name = place.folder.label();
+            let body = match count {
+                Some(count) => fl!("folder-delete-confirm", name = name, count = count),
+                None => fl!("folder-delete-confirm-unknown", name = name),
+            };
+            return Some(
+                widget::dialog()
+                    .title(fl!("folder-delete-title"))
+                    .control(widget::text::body(body))
+                    .secondary_action(
+                        widget::button::standard(fl!("compose-cancel"))
+                            .on_press(Message::ResolveDeleteFolder(false)),
+                    )
+                    .primary_action(
+                        widget::button::destructive(fl!("folder-delete"))
+                            .on_press(Message::ResolveDeleteFolder(true)),
                     )
                     .into(),
             );
@@ -1057,7 +1139,7 @@ impl AppModel {
         use mailbox::{ComposeAction, RowAction};
         use shortcuts::Action;
 
-        if self.permanent_delete.is_some() {
+        if self.permanent_delete.is_some() || self.folder_delete.is_some() {
             return Task::none();
         }
         let message = match action {
@@ -1585,6 +1667,14 @@ impl AppModel {
             return Task::batch([request, self.load_body()]);
         }
         request
+    }
+
+    /// The usable account with `id`, if it still exists.
+    fn usable_account(&self, id: uuid::Uuid) -> Option<accounts::Account> {
+        self.accounts
+            .usable_vec()
+            .into_iter()
+            .find(|account| account.id == id)
     }
 
     fn mail_action_error(&mut self, error: String) -> Task<Message> {

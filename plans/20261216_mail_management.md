@@ -44,7 +44,7 @@ Built in this order, one commit each, in one PR.
 - Tests that must pass (`cargo test --release --locked`):
   - New:
     - [x] `features::mailbox::remote::folder_tests::custom_folders_resolve_as_move_destinations`: a custom folder resolves to its server path.
-    - [ ] `features::mailbox::remote::folder_tests::special_use_folders_cannot_be_deleted`: `\All`, `\Flagged`, `\Important` and parent folders are refused; plain leaf folders are allowed.
+    - [x] `features::mailbox::remote::folder_tests::special_use_folders_cannot_be_deleted`: `\All`, `\Flagged`, `\Important` and parent folders are refused; plain leaf folders are allowed.
     - [x] `features::mailbox::remote::folder_tests::gmail_starred_folder_is_hidden`: the `\Flagged` folder isn't listed as a custom folder.
     - [x] `features::mailbox::tests::starred_view_dedupes_by_message_id_and_drops_unstarred`
     - [x] `features::mailbox::tests::starred_is_listed_after_inbox_without_an_unread_count`

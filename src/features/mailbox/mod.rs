@@ -11,7 +11,7 @@ mod threads;
 
 pub use actions::Change;
 pub use list::{ComposeAction, RowAction};
-pub use model::{Contact, CustomFolder, Folder, Mail, MailId, dedupe_by_message_id};
+pub use model::{Contact, CustomFolder, Folder, Mail, MailId, Removal, dedupe_by_message_id};
 pub(crate) use remote::custom_folders;
 
 use cosmic::iced::{
@@ -69,6 +69,9 @@ pub enum SidebarRow {
         active: bool,
         /// Unread messages in the folder, if the sidebar shows its count.
         unread: u32,
+        place: Place,
+        /// Whether the folder may be deleted from its menu.
+        removal: Removal,
     },
 }
 
@@ -443,6 +446,11 @@ impl Mailbox {
                         indent: self.nav.indent(*id).unwrap_or(0),
                         active: self.place == Some(*place),
                         unread: self.unread.get(place).copied().unwrap_or(0),
+                        place: *place,
+                        removal: match place.folder {
+                            Folder::Custom(id) => id.get().removal,
+                            _ => Removal::Protected,
+                        },
                     })
                 }
             })
@@ -470,6 +478,21 @@ impl Mailbox {
         self.nav.activate(id);
         self.place = Some(place);
         true
+    }
+
+    /// Opens `account`'s Inbox, as when the open folder is deleted. Returns
+    /// whether the open folder changed, in which case the caller should
+    /// reload.
+    pub fn open_inbox(&mut self, account: uuid::Uuid) -> bool {
+        let inbox = Place {
+            account,
+            folder: Folder::Inbox,
+        };
+        let id = self
+            .nav
+            .iter()
+            .find(|&id| self.nav.data::<Place>(id) == Some(&inbox));
+        id.is_some_and(|id| self.select_folder(id))
     }
 
     /// Sets the accounts shown in the sidebar, in order. Returns whether the
@@ -883,11 +906,13 @@ mod tests {
                 account: home.id,
                 path: "Projects".into(),
                 label: "Projects".into(),
+                ..Default::default()
             },
             CustomFolder {
                 account: home.id,
                 path: "Projects/2026".into(),
                 label: "Projects / 2026".into(),
+                ..Default::default()
             },
         ]));
         let standard: Vec<String> = Folder::SIDEBAR.iter().map(|folder| folder.label()).collect();
