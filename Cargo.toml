@@ -60,6 +60,10 @@ features = [
 git = "https://github.com/pop-os/libcosmic.git"
 features = ["single-instance", "xdg-portal"]
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Tray icon (StatusNotifierItem) shown while Mail runs in the background.
+ksni = "0.3"
+
 [target.'cfg(not(target_os = "linux"))'.dependencies.libcosmic]
 git = "https://github.com/pop-os/libcosmic.git"
 features = ["rfd"]

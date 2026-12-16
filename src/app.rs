@@ -18,6 +18,8 @@ use cosmic::prelude::*;
 use cosmic::widget::{self, about::About, menu, nav_bar, pane_grid};
 mod shortcuts;
 mod sidebar;
+#[cfg(target_os = "linux")]
+mod tray;
 
 const SIDEBAR_COLLAPSE_WIDTH: f32 = 900.0;
 const SINGLE_PANE_WIDTH: f32 = 600.0;
@@ -98,6 +100,8 @@ pub enum Message {
     SendAsInput(uuid::Uuid, String),
     SendAsSave(uuid::Uuid),
     ConfigUpdated(Config),
+    #[cfg(target_os = "linux")]
+    Tray(tray::Event),
 }
 
 pub struct AppModel {
@@ -360,6 +364,8 @@ impl cosmic::Application for AppModel {
                     .then_some(Message::WindowFocused(id))
             }),
             self.reader.subscription().map(Message::Reader),
+            #[cfg(target_os = "linux")]
+            tray::subscription().map(Message::Tray),
             shortcuts::subscription(
                 self.core.main_window_id(),
                 if self.core.window.show_context
@@ -589,6 +595,10 @@ impl cosmic::Application for AppModel {
                         tokio::time::Instant::now() + std::time::Duration::from_secs(120);
                 }
             }
+            #[cfg(target_os = "linux")]
+            Message::Tray(tray::Event::Open) => return self.open_window(),
+            #[cfg(target_os = "linux")]
+            Message::Tray(tray::Event::Quit) => return self.update(Message::ExitRequested),
             Message::ExitRequested => {
                 return if self.composer.prepare_to_exit() {
                     self.mailbox.cancel_sync();

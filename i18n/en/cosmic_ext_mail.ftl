@@ -137,6 +137,7 @@ mail-status-no-accounts = No mail accounts
 mail-status-sync-failed = Some mail could not be synced
 mail-status-inbox-failed = Could not check the Inbox
 mail-quit = Quit Mail
+tray-open = Open Mail
 mail-new-notification = New mail
 mail-new-notification-count = { $count ->
     [one] One new message
