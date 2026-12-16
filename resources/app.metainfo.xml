@@ -3,7 +3,7 @@
   <id>app.cosmicmail.Mail</id>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-3.0-only</project_license>
-  <name>Mail</name>
+  <name>CosmicMail</name>
   <summary>A mail client for the COSMIC desktop</summary>
   <description>
     <p>Read, organize, and send email on the COSMIC desktop.</p>
@@ -33,6 +33,8 @@
   </categories>
   <keywords>
     <keyword>COSMIC</keyword>
+    <keyword>Mail</keyword>
+    <keyword>Email</keyword>
   </keywords>
   <content_rating type="oars-1.1" />
 </component>

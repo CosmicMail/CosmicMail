@@ -1,5 +1,5 @@
 [Desktop Entry]
-Name=Mail
+Name=CosmicMail
 Comment=A mail client for the COSMIC desktop
 Type=Application
 Icon=app.cosmicmail.Mail
@@ -8,5 +8,5 @@ Terminal=false
 StartupNotify=true
 StartupWMClass=app.cosmicmail.Mail
 Categories=Network;Email;
-Keywords=COSMIC
+Keywords=COSMIC;Mail;Email;
 MimeType=
