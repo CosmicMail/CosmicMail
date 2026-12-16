@@ -1,8 +1,47 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
-  <g transform="rotate(-16 64 66)"><path d="M10 66 A54 16 0 0 1 118 66" fill="none" stroke="#F5A524" stroke-width="6" stroke-linecap="round"/></g>
-  <rect x="26" y="38" width="76" height="56" rx="12" fill="#4F3FD6"/>
-  <path d="M30 43 L59.5 64.5 a8 8 0 0 0 9 0 L98 43 Z" fill="#8576FF"/>
-  <g transform="rotate(-16 64 66)"><path d="M10 66 A54 16 0 0 0 118 66" fill="none" stroke="#F5A524" stroke-width="6" stroke-linecap="round"/></g>
-  <path d="M104 10 L106.8 18.2 L115 21 L106.8 23.8 L104 32 L101.2 23.8 L93 21 L101.2 18.2 Z" fill="#F5A524"/>
-  <circle cx="20" cy="26" r="3" fill="#F5A524"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 800 800">
+  <defs>
+    <linearGradient id="left" x1="0" y1="260" x2="250" y2="700" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#b3caea"/>
+      <stop offset="0.45" stop-color="#97b6e0"/>
+      <stop offset="1" stop-color="#76a0d6"/>
+    </linearGradient>
+    <linearGradient id="right" x1="800" y1="260" x2="550" y2="700" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#a6c3e6"/>
+      <stop offset="0.45" stop-color="#8cb1de"/>
+      <stop offset="1" stop-color="#76a0d6"/>
+    </linearGradient>
+    <linearGradient id="bottom" x1="0" y1="460" x2="0" y2="755" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#b0c9ea"/>
+      <stop offset="0.5" stop-color="#8fb2de"/>
+      <stop offset="1" stop-color="#76a0d6"/>
+    </linearGradient>
+    <linearGradient id="flap" x1="0" y1="5" x2="0" y2="200" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#6a8fd0"/>
+      <stop offset="1" stop-color="#6c8fcf"/>
+    </linearGradient>
+    <linearGradient id="paper" x1="0" y1="122" x2="0" y2="505" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#f6fbfe"/>
+      <stop offset="1" stop-color="#eef7fc"/>
+    </linearGradient>
+  </defs>
+  <g transform="translate(0 22)">
+    <!-- The inside of the envelope, seen beside the letter. -->
+    <path d="M391 9 Q400 3 409 9 L788 250 Q796 255 796 266 V712 A42 42 0 0 1 754 754 H47 A42 42 0 0 1 5 712 V266 Q5 255 13 250 Z" fill="#4b75c4"/>
+    <!-- The open flap. -->
+    <path d="M391 9 Q400 3 409 9 L712 204 H88 Z" fill="url(#flap)"/>
+    <!-- The letter. -->
+    <rect x="97" y="122" width="606" height="390" rx="4" fill="url(#paper)"/>
+    <g stroke="#8dbfe3" stroke-width="25" stroke-linecap="round">
+      <path d="M184 183.5 H610"/>
+      <path d="M184 243.5 H610"/>
+      <path d="M184 304 H610"/>
+      <path d="M250 365 H551"/>
+    </g>
+    <!-- The front pocket: left, right and bottom panels. -->
+    <path d="M14 260 L360 482 Q400 508 440 482 L787 260 Q796 256 796 266 V712 A42 42 0 0 1 754 754 H47 A42 42 0 0 1 5 712 V266 Q5 256 14 260 Z" fill="url(#bottom)"/>
+    <path d="M14 260 L318 456 L5 724 V266 Q5 256 14 260 Z" fill="url(#left)"/>
+    <path d="M787 260 L482 456 L796 724 V266 Q796 256 787 260 Z" fill="url(#right)"/>
+    <!-- The @. -->
+    <path d="M404 700 H380 A40 40 0 0 1 340 660 V604 A40 40 0 0 1 380 564 H421 A40 40 0 0 1 461 604 V636 A30 30 0 0 1 431 666 H428 V600 H392 A20 20 0 0 0 372 620 V643 A20 20 0 0 0 392 663 H404" fill="none" stroke="#fff" stroke-width="18" stroke-linejoin="round"/>
+  </g>
 </svg>
