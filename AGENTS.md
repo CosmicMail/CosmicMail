@@ -10,7 +10,7 @@ CosmicMail is a mail client for the COSMIC desktop, written in Rust with libcosm
 is the original. Upstream's conventions no longer bind this project.
 
 - App ID: `app.cosmicmail.Mail`, defined once as `APP_ID` in `src/config.rs`. The display name is
-  "Mail" and the binary is `cosmic-ext-mail`. Ask before renaming anything a user can see.
+  "CosmicMail" and the binary is `cosmic-ext-mail`. Ask before renaming anything a user can see.
 - Linux (COSMIC) is the main target. Linux-only code is gated with `#[cfg(target_os = "linux")]`.
 
 ## How work is done
@@ -68,7 +68,7 @@ reason to change them, and if there is, say so in the new plan.
 - **The app is single-instance.** If a copy is already running (often the installed
   `/usr/bin/cosmic-ext-mail`), `just run` builds, hands over to that copy and exits, and you see the
   old build. Before assuming a change is missing, check with `pgrep -af cosmic-ext-mail`.
-- Closing the window doesn't quit: Mail keeps running to check mail and shows a tray icon. Quit from
+- Closing the window doesn't quit: CosmicMail keeps running to check mail and shows a tray icon. Quit from
   the tray or the app menu.
 - `sudo just install` installs the app, desktop entry and icons under `/usr`. It needs the
   maintainer's password, so agents can't run it.
