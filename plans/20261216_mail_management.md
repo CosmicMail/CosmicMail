@@ -43,7 +43,7 @@ Built in this order, one commit each, in one PR.
 - [ ] `cargo clippy --all-features --locked -- -W clippy::pedantic` adds no new warnings.
 - Tests that must pass (`cargo test --release --locked`):
   - New:
-    - [ ] `features::mailbox::remote::folder_tests::custom_folders_resolve_as_move_destinations`: a custom folder resolves to its server path.
+    - [x] `features::mailbox::remote::folder_tests::custom_folders_resolve_as_move_destinations`: a custom folder resolves to its server path.
     - [ ] `features::mailbox::remote::folder_tests::special_use_folders_cannot_be_deleted`: `\All`, `\Flagged`, `\Important` and parent folders are refused; plain leaf folders are allowed.
     - [ ] `features::mailbox::remote::folder_tests::gmail_starred_folder_is_hidden`: the `\Flagged` folder isn't listed as a custom folder.
     - [ ] `features::mailbox::tests::starred_view_dedupes_by_message_id_and_drops_unstarred`

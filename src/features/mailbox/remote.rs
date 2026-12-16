@@ -763,6 +763,24 @@ fn decode_folder_name(name: &str) -> String {
     decoded
 }
 
+/// The server folder a message is moved to: a standard folder found by
+/// [`folder_name`], or a custom folder by its path if the server still
+/// lists it.
+fn move_destination<'a>(
+    mut names: impl Iterator<Item = &'a Name> + Clone,
+    folder: Folder,
+) -> Option<&'a str> {
+    match folder {
+        Folder::Custom(id) => {
+            let path = id.get().path.clone();
+            names
+                .find(|name| selectable(name) && name.name() == path)
+                .map(Name::name)
+        }
+        _ => folder_name(names, folder),
+    }
+}
+
 fn folder_name<'a>(
     names: impl Iterator<Item = &'a Name> + Clone,
     folder: Folder,
@@ -832,7 +850,7 @@ pub(super) async fn change(
                 let names = session
                     .list(Some(""), Some("*"))
                     .map_err(accounts::logged(Error::DestinationUnavailable, "IMAP"))?;
-                let destination = folder_name(names.iter(), folder)
+                let destination = move_destination(names.iter(), folder)
                     .filter(|name| *name != id.folder)
                     .ok_or(Error::DestinationUnavailable)?;
                 session
@@ -1104,11 +1122,7 @@ mod folder_tests {
     }
 
     fn listed(list: &str) -> Vec<CustomFolder> {
-        let script = format!("a1 OK logged in\r\n{list}a2 OK listed\r\n");
-        let client = imap::Client::new(Replay(Cursor::new(script.into_bytes())));
-        let mut session = client.login("user", "secret").map_err(|(e, _)| e).unwrap();
-        let names = session.list(Some(""), Some("*")).unwrap();
-        custom_folders_in(uuid::Uuid::nil(), names.iter())
+        custom_folders_in(uuid::Uuid::nil(), names(list).iter())
     }
 
     #[test]
@@ -1130,6 +1144,40 @@ mod folder_tests {
         let labels: Vec<_> = folders.iter().map(|f| f.label.as_str()).collect();
         assert_eq!(labels, ["Projects", "Projects / 2026", "receipts"]);
         assert_eq!(folders[1].path, "Projects/2026");
+    }
+
+    /// The server's folders for a scripted LIST reply.
+    fn names(list: &str) -> imap::types::ZeroCopy<Vec<Name>> {
+        let script = format!("a1 OK logged in\r\n{list}a2 OK listed\r\n");
+        let client = imap::Client::new(Replay(Cursor::new(script.into_bytes())));
+        let mut session = client.login("user", "secret").map_err(|(e, _)| e).unwrap();
+        session.list(Some(""), Some("*")).unwrap()
+    }
+
+    #[test]
+    fn custom_folders_resolve_as_move_destinations() {
+        let names = names(concat!(
+            "* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n",
+            "* LIST (\\HasNoChildren \\Archive) \"/\" \"Archive\"\r\n",
+            "* LIST (\\HasNoChildren) \"/\" \"Projects/2026\"\r\n",
+        ));
+        let custom = |path: &str| {
+            Folder::Custom(
+                CustomFolder {
+                    account: uuid::Uuid::nil(),
+                    path: path.into(),
+                    label: path.into(),
+                }
+                .intern(),
+            )
+        };
+        assert_eq!(move_destination(names.iter(), custom("Projects/2026")), Some("Projects/2026"));
+        assert_eq!(move_destination(names.iter(), Folder::Archive), Some("Archive"));
+        assert_eq!(
+            move_destination(names.iter(), custom("Gone")),
+            None,
+            "a folder deleted on the server is no destination"
+        );
     }
 
     #[test]
