@@ -234,6 +234,7 @@ mail-delete-permanently-confirm = Radera det här meddelandet permanent från pa
 mail-delete-permanently-confirm-many = Radera dessa { $count } meddelanden permanent från papperskorgen? Detta går inte att ångra.
 bulk-selected = { $count } meddelanden markerade
 bulk-clear = Avmarkera
+bulk-dragging = { $count } meddelanden
 shortcut-select-all = Markera alla meddelanden
 mail-permanent-delete-unsupported = Denna e-postserver stöder inte permanent borttagning av ett enskilt meddelande från Papperskorgen.
 

@@ -121,12 +121,16 @@ fn folder_menu<'a>(
             } else {
                 fl!("folder-delete-protected")
             };
+            // Two lines need more than a menu item's usual height.
             widget::menu::menu_button(vec![
                 widget::column::with_capacity(2)
+                    .spacing(4)
                     .push(widget::text(fl!("folder-delete")))
                     .push(widget::text::caption(reason))
                     .into(),
             ])
+            .height(Length::Fixed(60.0))
+            .padding([8, 16])
         }
     };
     widget::context_menu(row, Some(vec![menu::Tree::new(Element::from(item))]))

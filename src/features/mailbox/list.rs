@@ -162,6 +162,25 @@ impl Mailbox {
                     )
                     .action(cosmic::iced::clipboard::dnd::DndAction::Move)
                     .drag_content(|| DragMessages)
+                    .drag_icon({
+                        // What a drag takes: the checked set if this card is
+                        // in it, as `Mailbox::start_drag` decides.
+                        let count = if self.is_checked(&mail.id) && self.has_multiple_checked() {
+                            self.checked().len()
+                        } else {
+                            1
+                        };
+                        let sender = mail.sender.clone();
+                        let subject = mail.subject.clone();
+                        move |offset| {
+                            (
+                                drag_image(&sender, &subject, count),
+                                cosmic::iced::advanced::widget::tree::State::None,
+                                // Keep the point that was grabbed under the pointer.
+                                -offset,
+                            )
+                        }
+                    })
                     .on_start(Some(Message::DragStart(mail.id.clone())))
                     .on_cancel(Some(Message::DragCancel));
                     let row: Element<_> = widget::container(card)
@@ -199,7 +218,14 @@ impl Mailbox {
             .position(|&order| order == self.sort_order);
         let header = widget::row::with_capacity(4)
             .spacing(8)
-            .push(widget::text::title3(self.folder().label()).width(Length::Fill))
+            .push(
+                widget::text::title3(self.folder().label())
+                    .width(Length::Fill)
+                    .wrapping(cosmic::iced::widget::text::Wrapping::None)
+                    .ellipsize(cosmic::iced::core::text::Ellipsize::End(
+                        cosmic::iced::core::text::EllipsizeHeightLimit::Lines(1),
+                    )),
+            )
             .push(
                 widget::button::icon(widget::icon::from_name("mail-unread-symbolic"))
                     .label(fl!("filter-unread"))
@@ -353,6 +379,39 @@ impl Mailbox {
             .on_surface_action(Message::MenuSurface)
             .into()
     }
+}
+
+/// What follows the pointer while cards are dragged: the card, or for
+/// several messages a card saying how many.
+fn drag_image(sender: &str, subject: &str, count: usize) -> Element<'static, ()> {
+    let content: Element<'static, ()> = if count > 1 {
+        widget::row::with_capacity(2)
+            .spacing(8)
+            .align_y(cosmic::iced::Alignment::Center)
+            .push(widget::icon::from_name("mail-message-new-symbolic").size(24))
+            .push(widget::text::heading(fl!("bulk-dragging", count = count)))
+            .into()
+    } else {
+        widget::column::with_capacity(2)
+            .spacing(3)
+            .push(widget::text::heading(sender.to_owned()))
+            .push(widget::text::body(subject.to_owned()))
+            .into()
+    };
+    widget::container(content)
+        .padding(10)
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .align_y(cosmic::iced::Alignment::Center)
+        .style(|theme: &cosmic::Theme| {
+            use cosmic::iced::widget::container::Catalog as _;
+
+            let mut style = theme.style(&cosmic::theme::Container::Card);
+            style.border.color = theme.cosmic().accent_color().into();
+            style.border.width = 2.0;
+            style
+        })
+        .into()
 }
 
 struct ThreadConnector {

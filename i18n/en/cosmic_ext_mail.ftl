@@ -253,6 +253,7 @@ mail-delete-permanently-confirm = Permanently delete this message from Trash? Th
 mail-delete-permanently-confirm-many = Permanently delete these { $count } messages from Trash? This cannot be undone.
 bulk-selected = { $count } messages selected
 bulk-clear = Clear selection
+bulk-dragging = { $count } messages
 shortcut-select-all = Select all messages
 mail-permanent-delete-unsupported = This mail server does not support permanently deleting a single message from Trash.
 
