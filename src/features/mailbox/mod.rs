@@ -11,7 +11,7 @@ mod threads;
 
 pub use actions::Change;
 pub use list::{ComposeAction, RowAction};
-pub use model::{Contact, CustomFolder, Folder, Mail, MailId};
+pub use model::{Contact, CustomFolder, Folder, Mail, MailId, dedupe_by_message_id};
 pub(crate) use remote::custom_folders;
 
 use cosmic::iced::{
@@ -537,7 +537,7 @@ impl Mailbox {
                     let leaf = folder.label.rsplit(" / ").next().unwrap_or(&folder.label);
                     (Folder::Custom(folder.clone().intern()), leaf.to_owned(), depth)
                 });
-            let standard = Folder::ALL
+            let standard = Folder::SIDEBAR
                 .into_iter()
                 .map(|folder| (folder, folder.label(), 0));
             for (folder, label, depth) in standard.chain(custom) {
@@ -751,6 +751,7 @@ impl Mailbox {
         let filter = Filter {
             query,
             unread_only: self.unread_only,
+            starred_only: self.folder() == Folder::Starred,
             keep: self.selected,
         };
         threads
@@ -889,7 +890,7 @@ mod tests {
                 label: "Projects / 2026".into(),
             },
         ]));
-        let standard: Vec<String> = Folder::ALL.iter().map(|folder| folder.label()).collect();
+        let standard: Vec<String> = Folder::SIDEBAR.iter().map(|folder| folder.label()).collect();
         let mut expected = vec!["work@example.com".to_owned(), format!("*{}", standard[0])];
         expected.extend(standard[1..].iter().cloned());
         expected.push("home@example.com".to_owned());
@@ -1076,6 +1077,54 @@ mod tests {
 
         let _ = mailbox.set_unread_only(false);
         assert_eq!(shown(&mailbox, ""), [0, 1, 2]);
+    }
+
+    #[test]
+    fn starred_view_dedupes_by_message_id_and_drops_unstarred() {
+        let with_id = |uid, id: &str| {
+            let mut mail = mail(uid, id);
+            mail.flagged = true;
+            mail.thread = Some(threads::ThreadHeaders {
+                message_id: Some(id.into()),
+                references: Vec::new(),
+            });
+            mail
+        };
+        // The same message under two Gmail labels, plus one without a
+        // Message-ID, which is never treated as a copy.
+        let mut messages = vec![with_id(1, "a@x"), with_id(2, "b@x"), with_id(3, "a@x")];
+        let mut no_id = mail(4, "No ID");
+        no_id.flagged = true;
+        messages.extend([no_id.clone(), no_id]);
+        dedupe_by_message_id(&mut messages);
+        let uids: Vec<u32> = messages.iter().map(|mail| mail.id.uid).collect();
+        assert_eq!(uids, [1, 2, 4, 4]);
+
+        let mut mailbox = Mailbox::new();
+        mailbox.status = Status::Loaded;
+        mailbox.place = Some(Place {
+            account: uuid::Uuid::nil(),
+            folder: Folder::Starred,
+        });
+        mailbox.contents.messages = messages;
+        mailbox.contents.messages[0].flagged = false;
+        let shown: Vec<usize> = mailbox.thread_rows("").iter().map(|row| row.index).collect();
+        assert_eq!(shown, [1, 2, 3], "an unstarred message leaves the view");
+    }
+
+    #[test]
+    fn starred_is_listed_after_inbox_without_an_unread_count() {
+        let work = account("work@example.com");
+        let mut mailbox = Mailbox::new();
+        assert!(mailbox.set_accounts(&[work.clone()]));
+        let folders: Vec<Folder> = mailbox
+            .nav
+            .iter()
+            .filter_map(|id| mailbox.nav.data::<Place>(id))
+            .map(|place| place.folder)
+            .collect();
+        assert_eq!(folders[..2], [Folder::Inbox, Folder::Starred]);
+        assert!(!mailbox.unread_folders(work.id).contains(&Folder::Starred));
     }
 
     #[test]

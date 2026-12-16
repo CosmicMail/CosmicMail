@@ -53,6 +53,7 @@ impl Cache {
             Folder::Archive => "archive",
             Folder::Junk => "junk",
             Folder::Trash => "trash",
+            Folder::Starred => "starred",
             Folder::Custom(id) => {
                 let digest = Sha256::digest(id.get().path.as_bytes());
                 return self.0.join(format!("folder-{digest:x}.json"));

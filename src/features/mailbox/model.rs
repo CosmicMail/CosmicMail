@@ -19,6 +19,9 @@ pub enum Folder {
     Archive,
     Junk,
     Trash,
+    /// Every starred message of an account, from all its folders except
+    /// Spam and Trash. A view: the messages stay in their own folders.
+    Starred,
     Custom(CustomId),
 }
 
@@ -83,6 +86,17 @@ impl Folder {
         Self::Trash,
     ];
 
+    /// The standard folders in the order the sidebar lists them.
+    pub const SIDEBAR: [Self; 7] = [
+        Self::Inbox,
+        Self::Starred,
+        Self::Drafts,
+        Self::Sent,
+        Self::Archive,
+        Self::Junk,
+        Self::Trash,
+    ];
+
     /// Whether the sidebar shows this folder's unread count. Unread mail in
     /// Drafts, Sent and Trash rarely needs attention, so those show none.
     pub fn shows_unread(self) -> bool {
@@ -97,6 +111,7 @@ impl Folder {
             Self::Archive => fl!("archive-folder"),
             Self::Junk => fl!("junk-folder"),
             Self::Trash => fl!("trash-folder"),
+            Self::Starred => fl!("starred-folder"),
             Self::Custom(id) => id.get().label.clone(),
         }
     }
@@ -109,6 +124,7 @@ impl Folder {
             Self::Archive => "mail-archive-symbolic",
             Self::Junk => "mail-mark-junk-symbolic",
             Self::Trash => "user-trash-symbolic",
+            Self::Starred => "starred-symbolic",
             Self::Custom(_) => "folder-symbolic",
         }
     }
@@ -237,4 +253,17 @@ impl Mail {
         let text = format!("{} {} {}", self.sender, self.address, self.subject).to_lowercase();
         words.all(|word| text.contains(&word.to_lowercase()))
     }
+}
+
+/// Drops later copies of a message that appears more than once, as mail
+/// with several Gmail labels does in the Starred view. Copies are matched
+/// by their Message-ID; messages without one are all kept.
+pub fn dedupe_by_message_id(messages: &mut Vec<Mail>) {
+    let mut seen = std::collections::HashSet::new();
+    messages.retain(|mail| {
+        mail.thread
+            .as_ref()
+            .and_then(|thread| thread.message_id.clone())
+            .is_none_or(|id| seen.insert(id))
+    });
 }

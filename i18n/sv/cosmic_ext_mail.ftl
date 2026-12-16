@@ -31,6 +31,7 @@ drafts = Utkast
 sent = Spara
 archive-folder = Arkiv
 trash-folder = Papperskorg
+starred-folder = Stjärnmärkta
 reply = Svara
 back-to-list = Tillbaka till meddelanden
 select-message = Välj ett meddelande

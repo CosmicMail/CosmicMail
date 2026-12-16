@@ -31,6 +31,7 @@ drafts = Drafts
 sent = Sent
 archive-folder = Archive
 trash-folder = Trash
+starred-folder = Starred
 reply = Reply
 back-to-list = Back to messages
 select-message = Select a message

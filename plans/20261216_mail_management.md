@@ -45,9 +45,9 @@ Built in this order, one commit each, in one PR.
   - New:
     - [x] `features::mailbox::remote::folder_tests::custom_folders_resolve_as_move_destinations`: a custom folder resolves to its server path.
     - [ ] `features::mailbox::remote::folder_tests::special_use_folders_cannot_be_deleted`: `\All`, `\Flagged`, `\Important` and parent folders are refused; plain leaf folders are allowed.
-    - [ ] `features::mailbox::remote::folder_tests::gmail_starred_folder_is_hidden`: the `\Flagged` folder isn't listed as a custom folder.
-    - [ ] `features::mailbox::tests::starred_view_dedupes_by_message_id_and_drops_unstarred`
-    - [ ] `features::mailbox::tests::starred_is_listed_after_inbox_without_an_unread_count`
+    - [x] `features::mailbox::remote::folder_tests::gmail_starred_folder_is_hidden`: the `\Flagged` folder isn't listed as a custom folder.
+    - [x] `features::mailbox::tests::starred_view_dedupes_by_message_id_and_drops_unstarred`
+    - [x] `features::mailbox::tests::starred_is_listed_after_inbox_without_an_unread_count`
     - [ ] `features::mailbox::tests::ctrl_and_shift_click_build_the_checked_set`
     - [ ] `features::mailbox::tests::select_all_follows_filters_and_escape_clears`
     - [ ] `features::mailbox::tests::bulk_changes_apply_to_each_checked_message_and_roll_back_individually`
