@@ -75,6 +75,10 @@ pub enum Message {
     Modifiers(cosmic::iced::keyboard::Modifiers),
     /// An action on every checked message, from the bulk actions pane.
     Bulk(BulkAction),
+    /// Dragged messages entered a folder that takes them, or left it.
+    DropHover(Option<mailbox::Place>),
+    /// Dragged messages were dropped on a folder.
+    DropOn(mailbox::Place),
     /// A folder row was clicked: open it as the sidebar does.
     OpenFolder(nav_bar::Id),
     /// "Delete folder" was chosen: ask to confirm.
@@ -133,6 +137,8 @@ pub struct AppModel {
     row_compose_request: Option<uuid::Uuid>,
     /// Messages in Trash waiting for permanent deletion to be confirmed.
     permanent_delete: Option<Vec<mailbox::MailId>>,
+    /// The folder that dragged messages are over, to highlight it.
+    drop_hover: Option<mailbox::Place>,
     /// The keyboard modifiers held, so a click can extend the selection.
     modifiers: cosmic::iced::keyboard::Modifiers,
     /// A folder waiting for its deletion to be confirmed, with its number
@@ -232,6 +238,7 @@ impl cosmic::Application for AppModel {
             row_compose_request: None,
             permanent_delete: None,
             modifiers: cosmic::iced::keyboard::Modifiers::empty(),
+            drop_hover: None,
             folder_delete: None,
             search: Search::new(),
             composer,
@@ -314,9 +321,9 @@ impl cosmic::Application for AppModel {
                     .title(fl!("settings"))
             }
             ContextPage::Accounts => {
-                context_drawer::context_drawer(self.accounts_page(), Message::CloseContext)
+                { context_drawer::context_drawer(self.accounts_page(), Message::CloseContext) }
+                    .title(fl!("accounts"))
             }
-            .title(fl!("accounts")),
             ContextPage::Shortcuts => {
                 context_drawer::context_drawer(shortcuts::view(), Message::CloseContext)
                     .title(fl!("keyboard-shortcuts"))
@@ -344,6 +351,7 @@ impl cosmic::Application for AppModel {
             &self.mailbox,
             self.core.is_condensed(),
             self.core.main_window_id(),
+            self.drop_hover,
         ))
     }
 
@@ -368,16 +376,16 @@ impl cosmic::Application for AppModel {
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        let photos =
-            self.sender_photos()
-                .map_or_else(Subscription::none, |avatars| {
-                    avatars
-                        .subscription(self.mailbox.visible_sender_addresses(
-                            self.search.query(),
-                            self.composer.draft_count(self.mailbox.account()),
-                        ))
-                        .map(|(address, photo)| Message::SenderPhoto(address, photo))
-                });
+        let photos = self
+            .sender_photos()
+            .map_or_else(Subscription::none, |avatars| {
+                avatars
+                    .subscription(self.mailbox.visible_sender_addresses(
+                        self.search.query(),
+                        self.composer.draft_count(self.mailbox.account()),
+                    ))
+                    .map(|(address, photo)| Message::SenderPhoto(address, photo))
+            });
         Subscription::batch([
             photos,
             accounts::changes().map(|()| Message::AccountsChanged),
@@ -541,6 +549,22 @@ impl cosmic::Application for AppModel {
             }
             Message::Modifiers(modifiers) => self.modifiers = modifiers,
             Message::Bulk(action) => return self.bulk(action),
+            Message::DropHover(place) => self.drop_hover = place,
+            Message::DropOn(place) => {
+                self.drop_hover = None;
+                let ids = self.mailbox.end_drag();
+                if ids.is_empty() || !self.mailbox.accepts_drop(place) {
+                    return Task::none();
+                }
+                if ids.len() > 1 {
+                    self.mailbox.clear_checked();
+                }
+                let tasks: Vec<_> = ids
+                    .into_iter()
+                    .map(|id| self.change_mail(id, mailbox::Change::Move(place.folder)))
+                    .collect();
+                return Task::batch(tasks);
+            }
             Message::OpenFolder(id) => {
                 return Task::done(cosmic::Action::Cosmic(cosmic::app::Action::NavBar(id)));
             }
@@ -565,8 +589,7 @@ impl cosmic::Application for AppModel {
                 let Some((place, _)) = self.folder_delete.take() else {
                     return Task::none();
                 };
-                let Some(account) = self.usable_account(place.account).filter(|_| confirmed)
-                else {
+                let Some(account) = self.usable_account(place.account).filter(|_| confirmed) else {
                     return Task::none();
                 };
                 return Task::perform(
@@ -576,7 +599,8 @@ impl cosmic::Application for AppModel {
             }
             Message::FolderDeleted(place, result) => {
                 if let Err(error) = result {
-                    return self.mail_action_error(fl!("folder-delete-failed", error = error.text()));
+                    return self
+                        .mail_action_error(fl!("folder-delete-failed", error = error.text()));
                 }
                 // Leave the deleted folder for its account's Inbox, rather
                 // than the first account's, before the folder list changes.
@@ -601,9 +625,7 @@ impl cosmic::Application for AppModel {
                 }
                 // A new message is sent from the account open in the sidebar.
                 let message = match message {
-                    composer::Message::Open => {
-                        composer::Message::OpenFrom(self.mailbox.account())
-                    }
+                    composer::Message::Open => composer::Message::OpenFrom(self.mailbox.account()),
                     message => message,
                 };
                 return self
@@ -1255,6 +1277,15 @@ impl AppModel {
 
     fn update_list(&mut self, message: mailbox::Message) -> Task<Message> {
         match message {
+            mailbox::Message::DragStart(id) => {
+                self.mailbox.start_drag(&id);
+                return Task::none();
+            }
+            mailbox::Message::DragCancel => {
+                self.drop_hover = None;
+                self.mailbox.end_drag();
+                return Task::none();
+            }
             mailbox::Message::Changed(folder, id, change, result) => {
                 let outcome =
                     self.mailbox
@@ -1333,10 +1364,10 @@ impl AppModel {
                 };
                 self.reader.set_open(false);
                 return Task::batch([
-                    self.select(
-                        self.mailbox
-                            .selection_for(self.search.query(), self.composer.draft_count(self.mailbox.account())),
-                    ),
+                    self.select(self.mailbox.selection_for(
+                        self.search.query(),
+                        self.composer.draft_count(self.mailbox.account()),
+                    )),
                     scroll.map(|message| Message::List(message).into()),
                 ]);
             }
@@ -1355,10 +1386,10 @@ impl AppModel {
             mailbox::Message::Sort(order) => {
                 let scroll = self.mailbox.set_sort_order(order);
                 return Task::batch([
-                    self.select(
-                        self.mailbox
-                            .selection_for(self.search.query(), self.composer.draft_count(self.mailbox.account())),
-                    ),
+                    self.select(self.mailbox.selection_for(
+                        self.search.query(),
+                        self.composer.draft_count(self.mailbox.account()),
+                    )),
                     scroll.map(|message| Message::List(message).into()),
                 ]);
             }
@@ -1380,9 +1411,10 @@ impl AppModel {
                 Some(mailbox::remote::DownloadEvent::HeadersReady(batch)),
             ) => {
                 if let Some(selection_removed) = self.mailbox.apply_header_batch(request, batch) {
-                    let selection = self
-                        .mailbox
-                        .selection_for(self.search.query(), self.composer.draft_count(self.mailbox.account()));
+                    let selection = self.mailbox.selection_for(
+                        self.search.query(),
+                        self.composer.draft_count(self.mailbox.account()),
+                    );
                     if selection_removed && selection.is_none() {
                         self.reader.set_open(false);
                         return self.load_body();
@@ -1395,10 +1427,10 @@ impl AppModel {
             }
             mailbox::Message::Cached(request, contents) => {
                 if self.mailbox.finish_load(request, contents, false).is_some() {
-                    return self.select(
-                        self.mailbox
-                            .selection_for(self.search.query(), self.composer.draft_count(self.mailbox.account())),
-                    );
+                    return self.select(self.mailbox.selection_for(
+                        self.search.query(),
+                        self.composer.draft_count(self.mailbox.account()),
+                    ));
                 }
             }
             mailbox::Message::Loaded(request, contents) => {
@@ -1414,9 +1446,10 @@ impl AppModel {
                 if let Some(selection_removed) =
                     self.mailbox.finish_load(request, Some(contents), true)
                 {
-                    let selection = self
-                        .mailbox
-                        .selection_for(self.search.query(), self.composer.draft_count(self.mailbox.account()));
+                    let selection = self.mailbox.selection_for(
+                        self.search.query(),
+                        self.composer.draft_count(self.mailbox.account()),
+                    );
                     if selection_removed && selection.is_none() {
                         self.reader.set_open(false);
                         return self.load_body();
@@ -1493,7 +1526,10 @@ impl AppModel {
                 self.reader.set_open(false);
                 return self
                     .mailbox
-                    .restore_list_position(self.search.query(), self.composer.draft_count(self.mailbox.account()))
+                    .restore_list_position(
+                        self.search.query(),
+                        self.composer.draft_count(self.mailbox.account()),
+                    )
                     .map(|message| Message::List(message).into());
             }
             reader::Message::ShowRemoteImages => self.reader.set_remote_images(true),
@@ -1672,10 +1708,10 @@ impl AppModel {
         self.reader.set_open(false);
         let scroll = self.mailbox.reset_page();
         Task::batch([
-            self.select(
-                self.mailbox
-                    .selection_for(self.search.query(), self.composer.draft_count(self.mailbox.account())),
-            ),
+            self.select(self.mailbox.selection_for(
+                self.search.query(),
+                self.composer.draft_count(self.mailbox.account()),
+            )),
             scroll.map(|message| Message::List(message).into()),
         ])
     }

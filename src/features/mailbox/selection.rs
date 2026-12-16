@@ -6,8 +6,32 @@
 //! mailbox keeps a set of checked messages: Ctrl+click adds or removes one,
 //! Shift+click checks a range, Ctrl+A checks the whole list and Esc clears
 //! it. Bulk actions apply when two or more messages are checked.
+//!
+//! Dragging a card moves the checked messages if it is one of them, or
+//! otherwise only that card. The drag carries only a marker; the mailbox
+//! remembers which messages are being dragged.
 
-use super::{Mail, MailId, Mailbox};
+use super::{Folder, Mail, MailId, Mailbox, Place};
+use cosmic::iced::clipboard::mime::AsMimeTypes;
+use std::borrow::Cow;
+
+/// The MIME type of a drag of messages, private to the app so other apps'
+/// drags aren't taken for one.
+pub const DRAG_MIME: &str = "application/x-app.cosmicmail.mail-messages";
+
+/// What a dragged card offers: a marker, since the messages stay in the app.
+#[derive(Clone, Debug)]
+pub struct DragMessages;
+
+impl AsMimeTypes for DragMessages {
+    fn available(&self) -> Cow<'static, [String]> {
+        Cow::Owned(vec![DRAG_MIME.to_owned()])
+    }
+
+    fn as_bytes(&self, mime_type: &str) -> Option<Cow<'static, [u8]>> {
+        (mime_type == DRAG_MIME).then_some(Cow::Borrowed(&[]))
+    }
+}
 
 /// How a click with a modifier key changes the checked messages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,6 +112,32 @@ impl Mailbox {
             .iter()
             .map(|row| row.mail.id.clone())
             .collect();
+    }
+
+    /// Starts dragging the card for `id`: the checked messages if it is one
+    /// of several checked, otherwise only that message.
+    pub fn start_drag(&mut self, id: &MailId) {
+        self.dragging = if self.is_checked(id) && self.has_multiple_checked() {
+            self.checked().iter().map(|mail| mail.id.clone()).collect()
+        } else {
+            vec![id.clone()]
+        };
+    }
+
+    /// Ends a drag, returning the messages that were dragged.
+    pub fn end_drag(&mut self) -> Vec<MailId> {
+        std::mem::take(&mut self.dragging)
+    }
+
+    /// Whether messages dragged from the open folder may be dropped on
+    /// `place`: Inbox, Archive, Spam, Trash or a custom folder of the same
+    /// account, other than the open folder. Not Drafts, Sent or Starred.
+    pub fn accepts_drop(&self, place: Place) -> bool {
+        let movable = matches!(
+            place.folder,
+            Folder::Inbox | Folder::Archive | Folder::Junk | Folder::Trash | Folder::Custom(_)
+        );
+        movable && self.account() == Some(place.account) && self.folder() != place.folder
     }
 
     /// Clears the checked messages. Returns whether any were checked.

@@ -114,7 +114,10 @@ impl Folder {
     /// Whether the sidebar shows this folder's unread count. Unread mail in
     /// Drafts, Sent and Trash rarely needs attention, so those show none.
     pub fn shows_unread(self) -> bool {
-        matches!(self, Self::Inbox | Self::Archive | Self::Junk | Self::Custom(_))
+        matches!(
+            self,
+            Self::Inbox | Self::Archive | Self::Junk | Self::Custom(_)
+        )
     }
 
     pub fn label(self) -> String {

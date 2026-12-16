@@ -740,19 +740,24 @@ pub(crate) async fn custom_folders(accounts: Vec<Account>) -> Vec<CustomFolder> 
 pub(crate) async fn unread_counts(
     targets: Vec<(Account, Vec<Folder>)>,
 ) -> Vec<(uuid::Uuid, Vec<(Folder, u32)>)> {
-    stream::iter(targets.into_iter().filter(|(_, folders)| !folders.is_empty()).map(
-        |(account, folders)| async move {
-            let id = account.id;
-            let counts = if account.microsoft_graph {
-                super::graph::unread_counts(id, folders).await
-            } else {
-                accounts::with_imap(account, move |session| imap_unread_counts(session, &folders))
+    stream::iter(
+        targets
+            .into_iter()
+            .filter(|(_, folders)| !folders.is_empty())
+            .map(|(account, folders)| async move {
+                let id = account.id;
+                let counts = if account.microsoft_graph {
+                    super::graph::unread_counts(id, folders).await
+                } else {
+                    accounts::with_imap(account, move |session| {
+                        imap_unread_counts(session, &folders)
+                    })
                     .await
                     .ok()
-            };
-            counts.map(|counts| (id, counts))
-        },
-    ))
+                };
+                counts.map(|counts| (id, counts))
+            }),
+    )
     .buffer_unordered(4)
     .filter_map(std::future::ready)
     .collect()
@@ -784,7 +789,10 @@ fn imap_unread_counts(
         let path = match folder {
             Folder::Inbox => "INBOX".to_owned(),
             Folder::Custom(id) => id.get().path.clone(),
-            _ => match names.as_ref().and_then(|names| folder_name(names.iter(), folder)) {
+            _ => match names
+                .as_ref()
+                .and_then(|names| folder_name(names.iter(), folder))
+            {
                 Some(name) => name.to_owned(),
                 None => continue,
             },
@@ -1394,8 +1402,14 @@ mod folder_tests {
                 .intern(),
             )
         };
-        assert_eq!(move_destination(names.iter(), custom("Projects/2026")), Some("Projects/2026"));
-        assert_eq!(move_destination(names.iter(), Folder::Archive), Some("Archive"));
+        assert_eq!(
+            move_destination(names.iter(), custom("Projects/2026")),
+            Some("Projects/2026")
+        );
+        assert_eq!(
+            move_destination(names.iter(), Folder::Archive),
+            Some("Archive")
+        );
         assert_eq!(
             move_destination(names.iter(), custom("Gone")),
             None,

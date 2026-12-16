@@ -135,8 +135,7 @@ impl AppModel {
             .push(moves.wrap())
             .push(marks.wrap())
             .push(
-                widget::button::link(fl!("bulk-clear"))
-                    .on_press(Message::Bulk(BulkAction::Clear)),
+                widget::button::link(fl!("bulk-clear")).on_press(Message::Bulk(BulkAction::Clear)),
             );
         widget::container(content)
             .center(Length::Fill)

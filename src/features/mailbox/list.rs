@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use super::{CONTENT_GUTTER, Change, Folder, Mail, Mailbox, Message, SortOrder, Status};
+use super::{
+    CONTENT_GUTTER, Change, DragMessages, Folder, Mail, Mailbox, Message, SortOrder, Status,
+};
 use crate::fl;
 use cosmic::iced::{
     Border, Color, Length, Rectangle, Size,
@@ -98,15 +100,16 @@ impl Mailbox {
                         .summary
                         .as_ref()
                         .map_or(mail.flagged, |thread| thread.flagged);
-                    let line = widget::row::with_capacity(4)
-                        .push(widget::text::body(mail.sender.as_str()).width(Length::Fill))
-                        .push_maybe(flagged.then(|| {
-                            widget::icon::from_name("starred-symbolic").size(16).icon()
-                        }))
-                        .push(widget::text::caption(mail.display_time()))
-                        .push_maybe(unread.then(unread_dot))
-                        .align_y(cosmic::iced::Alignment::Center)
-                        .spacing(4);
+                    let line =
+                        widget::row::with_capacity(4)
+                            .push(widget::text::body(mail.sender.as_str()).width(Length::Fill))
+                            .push_maybe(flagged.then(|| {
+                                widget::icon::from_name("starred-symbolic").size(16).icon()
+                            }))
+                            .push(widget::text::caption(mail.display_time()))
+                            .push_maybe(unread.then(unread_dot))
+                            .align_y(cosmic::iced::Alignment::Center)
+                            .spacing(4);
                     let subject = if unread {
                         widget::text::body(mail.subject.as_str()).font(cosmic::font::bold())
                     } else {
@@ -154,7 +157,14 @@ impl Mailbox {
                         .padding(10)
                         .selected(self.selected == Some(entry.index) || self.is_checked(&mail.id))
                         .on_press(Message::Select(mail.id.clone()));
-                    let row: Element<_> = widget::container(self.row_menu(button, mail, window_id))
+                    let card = widget::dnd_source::<_, DragMessages>(
+                        self.row_menu(button, mail, window_id),
+                    )
+                    .action(cosmic::iced::clipboard::dnd::DndAction::Move)
+                    .drag_content(|| DragMessages)
+                    .on_start(Some(Message::DragStart(mail.id.clone())))
+                    .on_cancel(Some(Message::DragCancel));
+                    let row: Element<_> = widget::container(card)
                         .width(Length::Fill)
                         .padding(1)
                         .style(|theme| {
@@ -312,7 +322,10 @@ impl Mailbox {
             ),
             divider(),
         ]);
-        if matches!(self.folder(), Folder::Archive | Folder::Junk | Folder::Trash) {
+        if matches!(
+            self.folder(),
+            Folder::Archive | Folder::Junk | Folder::Trash
+        ) {
             items.push(item(
                 fl!("mail-move-to-inbox"),
                 Change(super::Change::Move(Folder::Inbox)),
@@ -421,13 +434,15 @@ fn unread_dot<'a>() -> Element<'a, Message> {
     widget::container(widget::space::horizontal().width(SIZE))
         .width(SIZE)
         .height(SIZE)
-        .style(|theme: &cosmic::Theme| cosmic::iced::widget::container::Style {
-            background: Some(theme.cosmic().accent_color().into()),
-            border: cosmic::iced::Border {
-                radius: (SIZE / 2.0).into(),
+        .style(
+            |theme: &cosmic::Theme| cosmic::iced::widget::container::Style {
+                background: Some(theme.cosmic().accent_color().into()),
+                border: cosmic::iced::Border {
+                    radius: (SIZE / 2.0).into(),
+                    ..Default::default()
+                },
                 ..Default::default()
             },
-            ..Default::default()
-        })
+        )
         .into()
 }
