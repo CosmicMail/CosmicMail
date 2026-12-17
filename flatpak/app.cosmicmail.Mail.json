@@ -4,7 +4,7 @@
   "runtime-version": "26.08",
   "sdk": "org.freedesktop.Sdk",
   "sdk-extensions": ["org.freedesktop.Sdk.Extension.rust-stable"],
-  "command": "cosmic-ext-mail",
+  "command": "cosmicmail",
   "finish-args": [
     "--share=ipc",
     "--share=network",
@@ -32,7 +32,7 @@
       "build-commands": [
         "rm -f cargo/vendor/mozjs_*/Cargo.lock",
         "cargo build --release --frozen",
-        "install -Dm0755 target/release/cosmic-ext-mail /app/bin/cosmic-ext-mail",
+        "install -Dm0755 target/release/cosmicmail /app/bin/cosmicmail",
         "install -Dm0644 target/xdgen/app.desktop /app/share/applications/app.cosmicmail.Mail.desktop",
         "install -Dm0644 target/xdgen/app.metainfo.xml /app/share/metainfo/app.cosmicmail.Mail.metainfo.xml",
         "install -Dm0644 resources/icons/hicolor/scalable/apps/icon.svg /app/share/icons/hicolor/scalable/apps/app.cosmicmail.Mail.svg",

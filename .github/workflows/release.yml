@@ -1,22 +1,25 @@
-name: Release CosmicMail AppImage
+name: Release CosmicMail
 
+# A tag builds the AppImage and the .deb and .rpm packages, tests that the packages install on
+# clean systems, and publishes everything to the tag's GitHub release. Running the workflow by
+# hand (workflow_dispatch) builds and tests without publishing.
 on:
   push:
     tags:
       - '**'
+  workflow_dispatch:
 
 concurrency:
-  group: appimage-release-${{ github.ref }}
+  group: release-${{ github.ref }}
   cancel-in-progress: false
 
+env:
+  RUSTUP_TOOLCHAIN: 1.99.0
+
 jobs:
-  release:
+  appimage:
     if: ${{ !github.event.deleted }}
     runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    env:
-      RUSTUP_TOOLCHAIN: 1.99.0
     steps:
       - uses: actions/checkout@v4
         with:
@@ -33,8 +36,146 @@ jobs:
           echo /usr/lib/llvm-19/bin >> "$GITHUB_PATH"
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
 
-      - name: Build and verify release assets
+      - name: Build and verify the AppImage
         run: just appimage
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: appimage
+          path: |
+            dist/CosmicMail-x86_64.AppImage
+            dist/CosmicMail-x86_64.AppImage.zsync
+          if-no-files-found: error
+
+  # Built on Ubuntu 24.04 so the packages need glibc 2.39 at most, which every target has.
+  packages:
+    if: ${{ !github.event.deleted }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    # Arm packages are a bonus: if they fail, the release still goes out without them.
+    continue-on-error: ${{ matrix.arch == 'aarch64' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang-19 llvm-19 libclang-19-dev lld-19 cmake curl \
+            m4 pkg-config python3 python3-venv \
+            libfontconfig-dev libfreetype-dev libgl-dev libssl-dev libudev-dev \
+            libwayland-dev libxkbcommon-dev just dpkg-dev
+          echo /usr/lib/llvm-19/bin >> "$GITHUB_PATH"
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+
+      - name: Install packaging tools
+        run: cargo install --locked cargo-deb@3.8.0 cargo-generate-rpm@0.21.1
+
+      - name: Build the .deb and .rpm
+        run: |
+          just deb
+          just rpm
+          ls -l dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages-${{ matrix.arch }}
+          path: |
+            dist/*.deb
+            dist/*.rpm
+          if-no-files-found: error
+
+  # Installs each package on a clean system and checks that every library it needs is there,
+  # including the ones the app loads at runtime.
+  install-test:
+    needs: packages
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: ubuntu-24.04, image: 'ubuntu:24.04', kind: deb }
+          - { arch: x86_64, runner: ubuntu-24.04, image: 'ubuntu:26.04', kind: deb }
+          - { arch: x86_64, runner: ubuntu-24.04, image: 'debian:13', kind: deb }
+          - { arch: x86_64, runner: ubuntu-24.04, image: 'fedora:44', kind: rpm }
+          - { arch: x86_64, runner: ubuntu-24.04, image: 'fedora:45', kind: rpm }
+          - { arch: x86_64, runner: ubuntu-24.04, image: 'opensuse/tumbleweed', kind: rpm }
+          - { arch: aarch64, runner: ubuntu-24.04-arm, image: 'ubuntu:24.04', kind: deb }
+          - { arch: aarch64, runner: ubuntu-24.04-arm, image: 'fedora:45', kind: rpm }
+    runs-on: ${{ matrix.runner }}
+    continue-on-error: ${{ matrix.arch == 'aarch64' }}
+    container:
+      image: ${{ matrix.image }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages-${{ matrix.arch }}
+          path: dist
+
+      # Recommended packages are left out, so this proves the hard dependencies are enough.
+      - name: Install the package
+        shell: sh
+        run: |
+          set -eux
+          if [ "${{ matrix.kind }}" = deb ]; then
+            apt-get update
+            DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ./dist/cosmicmail_*.deb
+          elif command -v zypper >/dev/null; then
+            zypper --non-interactive install --no-recommends --allow-unsigned-rpm ./dist/cosmicmail-*.rpm
+          else
+            dnf install -y --setopt=install_weak_deps=False ./dist/cosmicmail-*.rpm
+          fi
+
+      - name: Check the installed files and libraries
+        shell: sh
+        run: |
+          set -eux
+          for file in \
+            /usr/bin/cosmicmail \
+            /usr/share/applications/app.cosmicmail.Mail.desktop \
+            /usr/share/metainfo/app.cosmicmail.Mail.metainfo.xml \
+            /usr/share/icons/hicolor/scalable/apps/app.cosmicmail.Mail.svg \
+            /usr/share/icons/hicolor/symbolic/apps/app.cosmicmail.Mail-symbolic.svg
+          do
+            test -s "$file"
+          done
+          # Some minimal images have no ldd; the dynamic loader can list libraries itself.
+          if command -v ldd >/dev/null; then
+            list="ldd"
+          else
+            list="$(ls /lib*/ld-linux*.so.* | head -n 1) --list"
+          fi
+          $list /usr/bin/cosmicmail
+          if $list /usr/bin/cosmicmail | grep 'not found'; then
+            echo "Libraries are missing." >&2
+            exit 1
+          fi
+          for lib in libwayland-client.so.0 libwayland-egl.so.1 libEGL.so.1; do
+            if ! ldconfig -p | grep -q "$lib"; then
+              echo "$lib, loaded at runtime, is missing." >&2
+              exit 1
+            fi
+          done
+
+  publish:
+    needs: [appimage, packages, install-test]
+    if: ${{ startsWith(github.ref, 'refs/tags/') && !github.event.deleted }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
 
       - name: Publish GitHub release
         working-directory: dist
@@ -43,8 +184,12 @@ jobs:
           GH_REPO: ${{ github.repository }}
         shell: bash
         run: |
-          sha256sum --check SHA256SUMS
-          assets=(CosmicMail-x86_64.AppImage CosmicMail-x86_64.AppImage.zsync SHA256SUMS)
+          set -euo pipefail
+          shopt -s nullglob
+          assets=(CosmicMail-x86_64.AppImage CosmicMail-x86_64.AppImage.zsync *.deb *.rpm)
+          sha256sum "${assets[@]}" > SHA256SUMS
+          cat SHA256SUMS
+          assets+=(SHA256SUMS)
           if draft=$(gh release view --json isDraft --jq .isDraft -- "$GITHUB_REF_NAME"); then
             gh release upload --clobber -- "$GITHUB_REF_NAME" "${assets[@]}"
             if [[ "$draft" == true ]]; then

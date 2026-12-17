@@ -1,5 +1,5 @@
 # Name of the application's binary.
-name := 'cosmic-ext-mail'
+name := 'cosmicmail'
 # The unique ID of the application.
 appid := 'app.cosmicmail.Mail'
 
@@ -21,7 +21,7 @@ icon-symbolic := appid + '-symbolic.svg'
 
 # Install destinations
 base-dir := absolute_path(clean(rootdir / prefix))
-appdata-dst := base-dir / 'share' / 'appdata' / appdata
+appdata-dst := base-dir / 'share' / 'metainfo' / appdata
 bin-dst := base-dir / 'bin' / name
 desktop-dst := base-dir / 'share' / 'applications' / desktop
 icons-dst := base-dir / 'share' / 'icons' / 'hicolor'
@@ -78,7 +78,7 @@ install:
 
 # Uninstalls installed files
 uninstall:
-    rm {{bin-dst}} {{desktop-dst}} {{icon-svg-dst}} {{icon-symbolic-dst}}
+    rm -f {{bin-dst}} {{desktop-dst}} {{appdata-dst}} {{icon-svg-dst}} {{icon-symbolic-dst}}
 
 # Vendor dependencies locally
 vendor:
@@ -138,6 +138,22 @@ flatpak-bundle *args: flatpak-cargo-sources
     mkdir -p dist
     flatpak-builder --user --force-clean --repo=.flatpak-builder/repo {{args}} .flatpak-builder/build-dir flatpak/{{appid}}.json
     flatpak build-bundle .flatpak-builder/repo dist/{{appid}}.flatpak {{appid}}
+
+# Builds the release binary and a stripped copy of it for the packages.
+package-binary:
+    cargo build --locked --release
+    install -Dm0755 {{ cargo-target-dir / 'release' / name }} target/pkg/{{name}}
+    strip --strip-unneeded target/pkg/{{name}}
+
+# Builds a `.deb` under dist. Needs `cargo install cargo-deb`.
+deb: package-binary
+    mkdir -p dist
+    cargo deb --no-build --no-strip --output dist/
+
+# Builds an `.rpm` under dist. Needs `cargo install cargo-generate-rpm`.
+rpm: package-binary
+    mkdir -p dist
+    cargo generate-rpm --output dist/
 
 # Build the AppImage, zsync metadata, and checksums under dist.
 appimage:

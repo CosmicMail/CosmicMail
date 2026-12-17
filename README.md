@@ -29,8 +29,27 @@ middle, no tracking and no analytics, and your passwords are stored encrypted on
 
 ## Install
 
-Pre-built AppImages will be published on the [Releases](https://github.com/CosmicMail/CosmicMail/releases)
-page. Until the first release, build from source.
+Download the package for your system from the latest
+[release](https://github.com/CosmicMail/CosmicMail/releases/latest). Packages are built for x86_64
+and for Arm (aarch64).
+
+**Pop!_OS, Ubuntu and Debian** (Pop!_OS 24.04 or newer, Debian 13 or newer): download the `.deb`, then
+
+```sh
+sudo apt install ./cosmicmail_*.deb
+```
+
+**Fedora and openSUSE** (Fedora 44 or newer, openSUSE Tumbleweed): download the `.rpm`, then
+
+```sh
+sudo dnf install ./cosmicmail-*.rpm        # Fedora
+sudo zypper install ./cosmicmail-*.rpm     # openSUSE
+```
+
+**Anything else:** download `CosmicMail-x86_64.AppImage`, make it executable and run it.
+
+Each release lists the files' checksums in `SHA256SUMS`. CosmicMail appears in your app launcher
+once it's installed.
 
 ### Build from source
 
@@ -102,8 +121,12 @@ CosmicMail is translated with [Fluent](https://projectfluent.org/). Translation 
 
 ### Packaging
 
-Vendor dependencies with `just vendor`, build with `just build-vendored`, and set `rootdir` and
-`prefix` when installing:
+`just deb` and `just rpm` build the release packages into `dist/` (install the tools first with
+`cargo install cargo-deb cargo-generate-rpm`). Tagging a release builds them in CI on Ubuntu 24.04,
+so they run on every supported system.
+
+To package CosmicMail yourself, vendor dependencies with `just vendor`, build with
+`just build-vendored`, and set `rootdir` and `prefix` when installing:
 
 ```sh
 just vendor

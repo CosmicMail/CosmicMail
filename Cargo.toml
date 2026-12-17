@@ -1,10 +1,57 @@
 [package]
-name = "cosmic-ext-mail"
+name = "cosmicmail"
 version = "0.0.1"
 edition = "2024"
 license = "GPL-3.0-only"
 description = "A mail client for the COSMIC desktop"
+homepage = "https://cosmicmail.app"
 repository = "https://github.com/CosmicMail/CosmicMail"
+
+# `.deb` and `.rpm` packages, built by `just deb` and `just rpm` from a stripped copy of the
+# release binary in target/pkg. Shared libraries are added as dependencies automatically; the ones
+# loaded at runtime (Wayland, EGL, Vulkan) aren't visible to that, so they are listed by hand.
+[package.metadata.deb]
+name = "cosmicmail"
+maintainer = "CosmicMail <hello@cosmicmail.app>"
+copyright = "CosmicMail contributors"
+license-file = ["LICENSE", "0"]
+section = "mail"
+priority = "optional"
+depends = "$auto, libwayland-client0, libwayland-egl1, libegl1"
+recommends = "xdg-desktop-portal, libvulkan1"
+extended-description = """\
+CosmicMail is a mail client for the COSMIC desktop. It works with any IMAP account and \
+signs in to Google and Microsoft accounts through the browser. It connects straight to your \
+mail provider, and keeps your mail and credentials on your computer."""
+assets = [
+    ["target/pkg/cosmicmail", "usr/bin/", "755"],
+    ["target/xdgen/app.desktop", "usr/share/applications/app.cosmicmail.Mail.desktop", "644"],
+    ["target/xdgen/app.metainfo.xml", "usr/share/metainfo/app.cosmicmail.Mail.metainfo.xml", "644"],
+    ["resources/icons/hicolor/scalable/apps/icon.svg", "usr/share/icons/hicolor/scalable/apps/app.cosmicmail.Mail.svg", "644"],
+    ["resources/icons/hicolor/symbolic/apps/icon-symbolic.svg", "usr/share/icons/hicolor/symbolic/apps/app.cosmicmail.Mail-symbolic.svg", "644"],
+]
+
+[package.metadata.generate-rpm]
+name = "cosmicmail"
+summary = "Mail client for the COSMIC desktop"
+url = "https://cosmicmail.app"
+assets = [
+    { source = "target/pkg/cosmicmail", dest = "/usr/bin/cosmicmail", mode = "755" },
+    { source = "target/xdgen/app.desktop", dest = "/usr/share/applications/app.cosmicmail.Mail.desktop", mode = "644" },
+    { source = "target/xdgen/app.metainfo.xml", dest = "/usr/share/metainfo/app.cosmicmail.Mail.metainfo.xml", mode = "644" },
+    { source = "resources/icons/hicolor/scalable/apps/icon.svg", dest = "/usr/share/icons/hicolor/scalable/apps/app.cosmicmail.Mail.svg", mode = "644" },
+    { source = "resources/icons/hicolor/symbolic/apps/icon-symbolic.svg", dest = "/usr/share/icons/hicolor/symbolic/apps/app.cosmicmail.Mail-symbolic.svg", mode = "644" },
+    { source = "LICENSE", dest = "/usr/share/licenses/cosmicmail/LICENSE", mode = "644", doc = true },
+]
+
+[package.metadata.generate-rpm.requires]
+"libwayland-client.so.0()(64bit)" = "*"
+"libwayland-egl.so.1()(64bit)" = "*"
+"libEGL.so.1()(64bit)" = "*"
+
+[package.metadata.generate-rpm.recommends]
+xdg-desktop-portal = "*"
+"libvulkan.so.1()(64bit)" = "*"
 
 [dependencies]
 accounts = { git = "https://github.com/CosmicMail/cosmic-ext-accounts", rev = "e09ce43b1a5f0c732a19827b50245463e828f55a", features = ["mail", "libcosmic"] }

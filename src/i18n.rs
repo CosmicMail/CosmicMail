@@ -48,3 +48,13 @@ macro_rules! fl {
         i18n_embed_fl::fl!($crate::i18n::LANGUAGE_LOADER, $message_id, $($args)*)
     }};
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn english_strings_load() {
+        // The Fluent file is found by the crate's name, so renaming the crate without renaming
+        // `i18n/<lang>/<name>.ftl` would only fail at runtime.
+        assert_eq!(crate::fl!("app-title"), "CosmicMail");
+    }
+}
