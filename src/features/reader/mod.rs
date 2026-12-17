@@ -2,7 +2,7 @@
 
 use crate::features::mailbox::{Change, Contact, Mail, MailId, remote};
 use cosmic::{Task, iced::Subscription};
-use cosmic_ext_mail::EmailView;
+use cosmicmail::EmailView;
 use std::{collections::HashMap, sync::Arc};
 
 mod attachments;

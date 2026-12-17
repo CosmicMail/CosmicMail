@@ -1657,42 +1657,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "cosmic-ext-mail"
-version = "0.0.1"
-dependencies = [
- "accounts",
- "base64 0.22.1",
- "chrono",
- "euclid",
- "http 1.5.0",
- "i18n-embed",
- "i18n-embed-fl",
- "image",
- "imap",
- "io-msgraph",
- "ksni",
- "lettre",
- "libcosmic",
- "lol_html",
- "mail-parser",
- "native-tls",
- "open",
- "reqwest 0.12.28",
- "rust-embed",
- "serde",
- "serde_json",
- "servo",
- "sha2 0.10.9",
- "tempfile",
- "tokio",
- "url",
- "urlencoding",
- "uuid 1.29.3",
- "xdgen",
- "zbus 5.19.0",
-]
-
-[[package]]
 name = "cosmic-freedesktop-icons"
 version = "0.4.0"
 source = "git+https://github.com/pop-os/freedesktop-icons#ab4c57b8e416c6af9297cb04d101889896fd9a92"
@@ -1801,6 +1765,42 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "cosmicmail"
+version = "0.0.1"
+dependencies = [
+ "accounts",
+ "base64 0.22.1",
+ "chrono",
+ "euclid",
+ "http 1.5.0",
+ "i18n-embed",
+ "i18n-embed-fl",
+ "image",
+ "imap",
+ "io-msgraph",
+ "ksni",
+ "lettre",
+ "libcosmic",
+ "lol_html",
+ "mail-parser",
+ "native-tls",
+ "open",
+ "reqwest 0.12.28",
+ "rust-embed",
+ "serde",
+ "serde_json",
+ "servo",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "url",
+ "urlencoding",
+ "uuid 1.29.3",
+ "xdgen",
+ "zbus 5.19.0",
 ]
 
 [[package]]

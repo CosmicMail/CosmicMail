@@ -10,7 +10,8 @@ CosmicMail is a mail client for the COSMIC desktop, written in Rust with libcosm
 is the original. Upstream's conventions no longer bind this project.
 
 - App ID: `app.cosmicmail.Mail`, defined once as `APP_ID` in `src/config.rs`. The display name is
-  "CosmicMail" and the binary is `cosmic-ext-mail`. Ask before renaming anything a user can see.
+  "CosmicMail", and the crate, binary and package are all `cosmicmail`. The upstream name
+  `cosmic-ext-mail` isn't used anywhere. Ask before renaming anything a user can see.
 - Linux (COSMIC) is the main target. Linux-only code is gated with `#[cfg(target_os = "linux")]`.
 
 ## How work is done
@@ -66,8 +67,8 @@ reason to change them, and if there is, say so in the new plan.
   systemd scope. Keep the scope: the Secret portal keys the account store by the systemd unit, so
   without it a terminal launch can't decrypt accounts made from the launcher.
 - **The app is single-instance.** If a copy is already running (often the installed
-  `/usr/bin/cosmic-ext-mail`), `just run` builds, hands over to that copy and exits, and you see the
-  old build. Before assuming a change is missing, check with `pgrep -af cosmic-ext-mail`.
+  `/usr/bin/cosmicmail`), `just run` builds, hands over to that copy and exits, and you see the
+  old build. Before assuming a change is missing, check with `pgrep -af cosmicmail`.
 - Closing the window doesn't quit: CosmicMail keeps running to check mail and shows a tray icon. Quit from
   the tray or the app menu.
 - `sudo just install` installs the app, desktop entry and icons under `/usr`. It needs the
@@ -81,8 +82,10 @@ reason to change them, and if there is, say so in the new plan.
   count with `main` rather than expecting zero.
 - `cargo build --release --locked` works with `--locked` (no unexpected `Cargo.lock` churn).
 - The change has been run with `just run` and looked at, or the PR says it hasn't.
-- No CI runs tests on PRs (CI only builds release AppImages from tags and regenerates Flatpak
-  sources on `main`), so these checks are on you.
+- No CI runs tests on PRs (CI builds the release AppImage, `.deb` and `.rpm` from tags, and
+  regenerates Flatpak sources on `main`), so these checks are on you. The release workflow can be
+  run by hand on a branch (`workflow_dispatch`) to build and install-test the packages without
+  publishing.
 
 ## Code layout
 
@@ -94,7 +97,7 @@ reason to change them, and if there is, say so in the new plan.
 - `src/features/accounts/`: accounts, sign-in and connections, built on the accounts library.
 - `src/features/composer/`, `reader/` and `email/`: writing, reading and rendering mail (HTML mail
   is rendered with Servo).
-- `i18n/<lang>/cosmic_ext_mail.ftl`: Fluent strings. `resources/`: desktop entry, metadata and
+- `i18n/<lang>/cosmicmail.ftl`: Fluent strings. `resources/`: desktop entry, metadata and
   icons. `flatpak/`: the Flatpak manifest.
 
 ## Conventions
@@ -106,8 +109,8 @@ reason to change them, and if there is, say so in the new plan.
   README tells users to look for those lines.
 - Write tests for new behaviour next to the code, in the module's `tests` block.
 - **New installed files** (icons, data) must be added in every place that installs them: the
-  `install` and `uninstall` recipes in the `justfile`, `flatpak/app.cosmicmail.Mail.json`, and the
-  `appimage` recipe.
+  `install` and `uninstall` recipes in the `justfile`, the `.deb` and `.rpm` asset lists in
+  `Cargo.toml`, `flatpak/app.cosmicmail.Mail.json`, and the `appimage` recipe.
 - **New dependencies:** prefer small crates. Check that `Cargo.lock` only gains what you expect;
   `cargo update -p <crate>` can move libcosmic along with it.
 

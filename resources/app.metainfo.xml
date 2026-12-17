@@ -16,9 +16,7 @@
   <launchable type="desktop-id">app.cosmicmail.Mail.desktop</launchable>
   <provides>
     <id>com.system76.CosmicApplication</id>
-    <binaries>
-      <binary>cosmic-ext-mail</binary>
-    </binaries>
+    <binary>cosmicmail</binary>
   </provides>
   <requires>
     <display_length compare="ge">360</display_length>
