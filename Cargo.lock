@@ -1769,7 +1769,7 @@ dependencies = [
 
 [[package]]
 name = "cosmicmail"
-version = "0.0.1"
+version = "0.3.0"
 dependencies = [
  "accounts",
  "base64 0.22.1",
