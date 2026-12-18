@@ -139,11 +139,18 @@ flatpak-bundle *args: flatpak-cargo-sources
     flatpak-builder --user --force-clean --repo=.flatpak-builder/repo {{args}} .flatpak-builder/build-dir flatpak/{{appid}}.json
     flatpak build-bundle .flatpak-builder/repo dist/{{appid}}.flatpak {{appid}}
 
-# Builds the release binary and a stripped copy of it for the packages.
+# Builds the release binary and a stripped copy of it for the packages, and the apt source file
+# the .deb installs.
 package-binary:
     cargo build --locked --release
     install -Dm0755 {{ cargo-target-dir / 'release' / name }} target/pkg/{{name}}
     strip --strip-unneeded target/pkg/{{name}}
+    packaging/apt-source.sh packaging/cosmicmail.asc > target/pkg/cosmicmail.sources
+
+# Builds the signed apt and dnf repository from the packages in a folder. See
+# packaging/build-repository.sh for the key it needs.
+repository packages output:
+    packaging/build-repository.sh {{quote(packages)}} {{quote(output)}}
 
 # Builds a `.deb` under dist. Needs `cargo install cargo-deb`.
 deb: package-binary

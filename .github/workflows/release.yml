@@ -1,8 +1,10 @@
 name: Release CosmicMail
 
 # A tag builds the AppImage and the .deb and .rpm packages, tests that the packages install on
-# clean systems, and publishes everything to the tag's GitHub release. Running the workflow by
-# hand (workflow_dispatch) builds and tests without publishing.
+# clean systems, signs them, builds and tests the apt and dnf repository, publishes everything to
+# the tag's GitHub release, and puts the repository live at packages.cosmicmail.app. Running the
+# workflow by hand (workflow_dispatch) builds and tests everything, signed with a throwaway key,
+# without publishing anything.
 on:
   push:
     tags:
@@ -165,8 +167,210 @@ jobs:
             fi
           done
 
+  # Signs the .rpm files and builds the apt and dnf repository for packages.cosmicmail.app from this
+  # run's packages and the two newest earlier releases. A tag uses the real key from the release
+  # environment; a run by hand uses a throwaway key, and nothing it builds is published.
+  repository:
+    needs: [packages, install-test]
+    if: ${{ !github.event.deleted }}
+    runs-on: ubuntu-24.04
+    environment: ${{ startsWith(github.ref, 'refs/tags/') && 'release' || '' }}
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: packages-*
+          path: dist
+          merge-multiple: true
+
+      - name: Install repository tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends apt-utils createrepo-c rpm gnupg
+
+      - id: version
+        name: Read the version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Load the signing key
+        env:
+          TAGGED: ${{ startsWith(github.ref, 'refs/tags/') }}
+          PACKAGE_SIGNING_KEY: ${{ secrets.PACKAGE_SIGNING_KEY }}
+          PACKAGE_SIGNING_PASSPHRASE: ${{ secrets.PACKAGE_SIGNING_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          mkdir -m 700 "$GNUPGHOME"
+          if [[ "$TAGGED" == true ]]; then
+            printf '%s\n' "$PACKAGE_SIGNING_KEY" | gpg --batch --import
+            printf '%s' "$PACKAGE_SIGNING_PASSPHRASE" > "$RUNNER_TEMP/passphrase"
+            echo "PASSPHRASE_FILE=$RUNNER_TEMP/passphrase" >> "$GITHUB_ENV"
+          else
+            gpg --batch --passphrase '' --quick-generate-key \
+              "CosmicMail Test <test@example.invalid>" rsa4096 sign never
+          fi
+          fingerprint=$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr/ {print $10; exit}')
+          committed=$(gpg --show-keys --with-colons packaging/cosmicmail.asc | awk -F: '/^fpr/ {print $10; exit}')
+          if [[ "$TAGGED" == true && "$fingerprint" != "$committed" ]]; then
+            echo "The signing key ($fingerprint) isn't packaging/cosmicmail.asc ($committed)." >&2
+            exit 1
+          fi
+          echo "GNUPGHOME=$GNUPGHOME" >> "$GITHUB_ENV"
+          echo "SIGNING_KEY=$fingerprint" >> "$GITHUB_ENV"
+
+      - name: Sign the .rpm files
+        run: packaging/sign-rpms.sh dist/*.rpm
+
+      - name: Check the repository files in the packages
+        run: |
+          set -euxo pipefail
+          for deb in dist/*.deb; do
+            dpkg-deb --ctrl-tarfile "$deb" | tar -xO ./conffiles | grep -qx /etc/apt/sources.list.d/cosmicmail.sources
+          done
+          for rpm in dist/*.rpm; do
+            rpm -qp --configfiles "$rpm" | grep -qx /etc/yum.repos.d/cosmicmail.repo
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages-signed
+          path: |
+            dist/*.deb
+            dist/*.rpm
+          if-no-files-found: error
+
+      # Only versions from 0.3.1 on: earlier .rpm files aren't signed.
+      - name: Download the two newest earlier releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          gh release list --exclude-drafts --limit 100 --json tagName --jq '.[].tagName' \
+            | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' \
+            | while read -r tag; do
+                if [[ "$tag" != "$VERSION" ]] && printf '0.3.1\n%s\n' "$tag" | sort -V -C; then
+                  echo "$tag"
+                fi
+              done \
+            | sort -V | tail -n 2 > "$RUNNER_TEMP/earlier"
+          echo "Earlier releases kept: $(tr '\n' ' ' < "$RUNNER_TEMP/earlier")"
+          while read -r tag; do
+            gh release download "$tag" --dir dist --pattern '*.deb' --pattern '*.rpm'
+          done < "$RUNNER_TEMP/earlier"
+          ls -l dist
+
+      - name: Build the repository
+        run: packaging/build-repository.sh dist site
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: repository
+          path: site
+          if-no-files-found: error
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  # Installs CosmicMail from the built repository in clean systems: the package's own repository file
+  # must be accepted, the signatures must verify, and this version must come from the repository.
+  repository-test:
+    needs: repository
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: 'ubuntu:24.04', kind: deb }
+          - { image: 'ubuntu:26.04', kind: deb }
+          - { image: 'debian:13', kind: deb }
+          - { image: 'fedora:44', kind: rpm }
+          - { image: 'fedora:45', kind: rpm }
+          - { image: 'opensuse/tumbleweed', kind: zypper }
+    runs-on: ubuntu-24.04
+    container:
+      image: ${{ matrix.image }}
+    env:
+      VERSION: ${{ needs.repository.outputs.version }}
+      TAGGED: ${{ startsWith(github.ref, 'refs/tags/') }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: repository
+          path: repo
+
+      - name: Install from the repository (apt)
+        if: ${{ matrix.kind == 'deb' }}
+        shell: sh
+        run: |
+          set -eux
+          export DEBIAN_FRONTEND=noninteractive
+          source=/etc/apt/sources.list.d/cosmicmail.sources
+          apt-get update
+          # A new user installs the downloaded .deb, which adds the repository.
+          apt-get install -y --no-install-recommends ./repo/deb/pool/main/c/cosmicmail/cosmicmail_"$VERSION"-1_amd64.deb
+          packaging/apt-source.sh packaging/cosmicmail.asc | cmp - "$source"
+          if [ "$TAGGED" = true ]; then
+            cmp repo/cosmicmail.sources "$source"
+          fi
+          # Removing the app keeps the source file (it's a conffile), and the source still works.
+          apt-get remove -y cosmicmail
+          test -s "$source"
+          packaging/apt-source.sh repo/cosmicmail.asc "file:$PWD/repo/deb" > "$source"
+          apt-get update 2>&1 | tee update.log
+          if grep -E '^(W|E):' update.log | grep -E 'repo/deb|cosmicmail'; then
+            echo "apt complained about the repository." >&2
+            exit 1
+          fi
+          apt-get install -y --no-install-recommends cosmicmail="$VERSION"-1
+          apt-cache policy cosmicmail
+          dpkg-query -W cosmicmail
+
+      - name: Install from the repository (dnf)
+        if: ${{ matrix.kind == 'rpm' }}
+        shell: sh
+        run: |
+          set -eux
+          repofile=/etc/yum.repos.d/cosmicmail.repo
+          dnf install -y diffutils
+          dnf install -y --setopt=install_weak_deps=False ./repo/rpm/cosmicmail-"$VERSION"-1.x86_64.rpm
+          cmp packaging/cosmicmail.repo "$repofile"
+          cmp repo/cosmicmail.repo "$repofile"
+          sed -e "s|^baseurl=.*|baseurl=file://$PWD/repo/rpm|" \
+              -e "s|^gpgkey=.*|gpgkey=file://$PWD/repo/cosmicmail.asc|" "$repofile" > local.repo
+          dnf remove -y cosmicmail
+          cp local.repo "$repofile"
+          dnf install -y --setopt=install_weak_deps=False cosmicmail-"$VERSION"
+          rpm -q cosmicmail | grep -F "cosmicmail-$VERSION-"
+
+      - name: Install from the repository (zypper)
+        if: ${{ matrix.kind == 'zypper' }}
+        shell: sh
+        run: |
+          set -eux
+          sed -e "s|^baseurl=.*|baseurl=file://$PWD/repo/rpm|" \
+              -e "s|^gpgkey=.*|gpgkey=file://$PWD/repo/cosmicmail.asc|" repo/cosmicmail.repo > local.repo
+          zypper --non-interactive addrepo "$PWD/local.repo"
+          zypper --non-interactive --gpg-auto-import-keys refresh
+          zypper --non-interactive install --no-recommends cosmicmail
+          rpm -q cosmicmail | grep -F "cosmicmail-$VERSION-"
+
   publish:
-    needs: [appimage, packages, install-test]
+    needs: [appimage, repository, repository-test]
     if: ${{ startsWith(github.ref, 'refs/tags/') && !github.event.deleted }}
     runs-on: ubuntu-24.04
     permissions:
@@ -174,8 +378,13 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
+          name: appimage
           path: dist
-          merge-multiple: true
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages-signed
+          path: dist
 
       - name: Publish GitHub release
         working-directory: dist
@@ -198,3 +407,18 @@ jobs:
           else
             gh release create --verify-tag --generate-notes -- "$GITHUB_REF_NAME" "${assets[@]}"
           fi
+
+  # Puts the tested repository live at packages.cosmicmail.app.
+  deploy-repository:
+    needs: publish
+    if: ${{ startsWith(github.ref, 'refs/tags/') && !github.event.deleted }}
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v4
