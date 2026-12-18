@@ -84,14 +84,13 @@ agent)
 
 **Release workflow** (`.github/workflows/release.yml`). The existing build and install-test jobs
 don't change. After them:
-1. `sign` signs the `.rpm` files. A tag run uses the real key from the `release` environment. A
+1. `repository` signs the `.rpm` files and builds the repository. A tag run uses the real key from
+   the `release` environment, and fails if it isn't the committed `packaging/cosmicmail.asc`. A
    `workflow_dispatch` run uses a throwaway key generated in the job, so the whole pipeline can be
-   tried on a branch without the real key.
-2. `publish` (tags only) publishes the GitHub release as now, with the signed `.rpm` files, so the
-   release and the repository have identical files and `SHA256SUMS` matches both.
-3. `repository` downloads the two newest earlier releases' packages (0.3.1 or newer), adds this run's,
-   runs `build-repository.sh`, and uploads the result as the Pages artifact.
-4. `repository-test` checks the built repository in clean containers: Ubuntu 24.04 and 26.04,
+   tried on a branch without the real key. The job downloads the two newest earlier releases'
+   packages (0.3.1 or newer), adds this run's, runs `build-repository.sh`, and uploads the result
+   as the Pages artifact. It also uploads the signed packages for `publish`.
+2. `repository-test` checks the built repository in clean containers: Ubuntu 24.04 and 26.04,
    Debian 13, Fedora 44 and 45, and openSUSE Tumbleweed. Each one:
    - installs the package by hand, as a new user would;
    - points the repository file that the package installed at the built repository through a
@@ -99,8 +98,11 @@ don't change. After them:
    - checks that `apt update`, `dnf makecache` or `zypper refresh` verifies the signatures;
    - checks that `apt install cosmicmail` / `dnf install cosmicmail` / `zypper install cosmicmail`
      resolves to this version from the repository.
-5. `deploy-repository` (tags only) deploys Pages, but only if the release published and the
-   repository tests passed. A broken key or repository is never published to users.
+3. `publish` (tags only), after the repository tests pass, publishes the GitHub release as before,
+   with the signed `.rpm` files. The release and the repository have identical files, and
+   `SHA256SUMS` matches both.
+4. `deploy-repository` (tags only) deploys Pages once the release is published. A broken key or
+   repository is never published to users.
 
 **Settings changed by the agent** (the maintainer agreed to this on 2026-12-18)
 - Turn on GitHub Pages for `CosmicMail/CosmicMail`, with source "GitHub Actions", the custom domain
@@ -178,3 +180,26 @@ don't change. After them:
   runs this branch's version of the file.
 - 2026-12-18: None of `apt-ftparchive`, `createrepo_c`, `rpmsign`, `podman` or `docker` is installed
   here, only `gpg`. Local checks are limited to what those allow; CI does the rest.
+- 2026-12-18: The build order changed from the plan. The repository is now built and tested **before**
+  the release is published, not after, and signing moved into the repository job. If the repository
+  fails, the whole release waits, so the GitHub release and `packages.cosmicmail.app` never disagree.
+- 2026-12-18: The settings were changed through the API:
+  - Pages was turned on with `build_type=workflow` and the domain `packages.cosmicmail.app`. GitHub
+    reports the domain as verified, and the certificate was still pending at the time.
+  - A tag policy (`*`) was added to `github-pages`, next to the existing `main` policy.
+  - The `release` environment was created, allowing tags (`*`) only.
+- 2026-12-18: The maintainer made the key: RSA 4096, no expiry, fingerprint
+  `1BFD A262 1E66 268C C40B 5897 99E9 2300 A7CC 54AC`. `PACKAGE_SIGNING_KEY` and
+  `PACKAGE_SIGNING_PASSPHRASE` are set on `release`. Only the public key is committed.
+- 2026-12-18: Local checks, with a throwaway key:
+  - With apt 3.2 here and a `file:` repository signed by the same key, the generated `.sources` file
+    gives a clean `apt-get update` and the right candidate. Signed with a different key, it's
+    refused ("NO_PUBKEY … is not signed").
+  - A `.deb` built with `cargo deb` lists `/etc/apt/sources.list.d/cosmicmail.sources` in
+    `conffiles`.
+  - The `.rpm` side couldn't be checked here (no rpm tools), so CI checks it with
+    `rpm -qp --configfiles`.
+  - `shellcheck` isn't installed, so it wasn't run.
+- 2026-12-18: `install`/`uninstall` in the `justfile`, the Flatpak and the AppImage deliberately don't
+  get the repository files. Only the `.deb` and `.rpm` update through a package manager.
+- 2026-12-18: Website PR: CosmicMail/website#4, to merge after 0.3.1 is out.

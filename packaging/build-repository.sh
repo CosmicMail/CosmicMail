@@ -13,7 +13,7 @@ set -euo pipefail
 
 packages=$(realpath "$1")
 output=$2
-: "${SIGNING_KEY:?Set SIGNING_KEY to the signing key's fingerprint.}"
+: "${SIGNING_KEY:?Set SIGNING_KEY to the fingerprint of the signing key.}"
 here=$(dirname "$(realpath "$0")")
 
 if [[ -e "$output" ]]; then

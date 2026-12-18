@@ -8,7 +8,7 @@
 #   PASSPHRASE_FILE  optional: a file holding the key's passphrase
 # Needs rpmsign and rpmkeys (the rpm package) and gpg.
 set -euo pipefail
-: "${SIGNING_KEY:?Set SIGNING_KEY to the signing key's fingerprint.}"
+: "${SIGNING_KEY:?Set SIGNING_KEY to the fingerprint of the signing key.}"
 
 extra="--batch --pinentry-mode loopback"
 if [[ -n "${PASSPHRASE_FILE:-}" ]]; then
