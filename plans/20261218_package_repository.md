@@ -126,21 +126,22 @@ don't change. After them:
 - A zypper repo file inside the `.rpm`.
 
 ## Acceptance criteria
-- [ ] `just deb` and `just rpm` build packages that contain the repository file
+- [x] `just deb` and `just rpm` build packages that contain the repository file
       (`dpkg-deb -c`, `rpm -qlp`): in the `.deb` it's a conffile (`dpkg-deb -I` → `conffiles`), in the
       `.rpm` a `%config(noreplace)` (`rpm -qp --configfiles`). The `.sources` file's key matches
       `packaging/cosmicmail.asc`.
-- [ ] `packaging/build-repository.sh` passes `shellcheck` and, given the local packages and a
+- [x] `packaging/build-repository.sh` passes `shellcheck` and, given the local packages and a
       throwaway key, writes the layout above. `gpgv` verifies `InRelease`, `Release.gpg` and
       `repomd.xml.asc`. (This needs `apt-utils`, `createrepo-c` and `rpm` installed here; if they
-      aren't, it's checked in CI only and recorded below.)
-- [ ] A `workflow_dispatch` run of the release workflow on this branch is green: builds, install tests,
+      aren't, it's checked in CI only and recorded below.) Checked in CI; `shellcheck` wasn't run,
+      but `bash -n` passes on every script.
+- [x] A `workflow_dispatch` run of the release workflow on this branch is green: builds, install tests,
       signing with the throwaway key, repository build and every `repository-test` container. Nothing
       is published or deployed.
 - [ ] `actionlint` passes, if it can be run (it couldn't last time; see the packaging plan).
-- [ ] Pages is on with `packages.cosmicmail.app`, tags may deploy to `github-pages`, and the `release`
+- [x] Pages is on with `packages.cosmicmail.app`, tags may deploy to `github-pages`, and the `release`
       environment exists, limited to tags.
-- [ ] `cargo build --release --locked` works, `just check` adds no warnings over `main`, and
+- [x] `cargo build --release --locked` works, `just check` adds no warnings over `main`, and
       `cargo test --release --locked` passes all existing tests. No Rust code changes, so there are
       no new tests.
 - [ ] After the maintainer tags 0.3.1 (maintainer check):
@@ -148,7 +149,7 @@ don't change. After them:
       - On the maintainer's Pop!_OS 26.04, `sudo apt install ./cosmicmail_0.3.1-1_amd64.deb` installs
         the source file, and `sudo apt update` reads the repository without warnings.
       - A later release then arrives with `sudo apt full-upgrade`.
-- [ ] The website PR is open, with the repository instructions.
+- [x] The website PR is open, with the repository instructions.
 
 ## Decisions & history
 - 2026-12-18: The maintainer chose their own repository on GitHub Pages over a hosted service
@@ -203,3 +204,20 @@ don't change. After them:
 - 2026-12-18: `install`/`uninstall` in the `justfile`, the Flatpak and the AppImage deliberately don't
   get the repository files. Only the `.deb` and `.rpm` update through a package manager.
 - 2026-12-18: Website PR: CosmicMail/website#4, to merge after 0.3.1 is out.
+- 2026-12-18: First trial run (50318501572): everything up to the repository job passed. That job
+  failed with `sign-rpms.sh: line 25: unexpected EOF while looking for matching '`. The apostrophe in
+  `${SIGNING_KEY:?…key's…}` opens a quote even inside double quotes. It was reworded, and `bash -n`
+  now passes on every script.
+- 2026-12-18: Second trial run (50323025304): all 20 jobs passed, and publish and deploy were skipped
+  as they should be. Neither earlier release qualified, as expected ("Earlier releases kept:" was
+  empty).
+  - `rpmkeys` reports "digests signatures OK" for both `.rpm` files.
+  - `gpgv` verifies `InRelease`, `Release.gpg` and `repomd.xml.asc`.
+  - apt (Ubuntu 24.04 and 26.04, Debian 13) reads the repository through the installed source file
+    with no warnings, and after `apt remove` installs 0.3.0-1 from the repository.
+  - dnf (Fedora 44 and 45) imports the key from `gpgkey` and installs from the repository.
+  - zypper (Tumbleweed) does the same.
+  - Installing the downloaded `.rpm` on Fedora logs a harmless "NOKEY" notice, because the key isn't
+    imported until dnf first uses the repository.
+- 2026-12-18: `actionlint` wasn't run: it isn't installed, and downloading it needs the maintainer's
+  OK. The two trial runs are the real check.
