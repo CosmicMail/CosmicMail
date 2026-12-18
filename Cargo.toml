@@ -29,6 +29,8 @@ assets = [
     ["target/xdgen/app.metainfo.xml", "usr/share/metainfo/app.cosmicmail.Mail.metainfo.xml", "644"],
     ["resources/icons/hicolor/scalable/apps/icon.svg", "usr/share/icons/hicolor/scalable/apps/app.cosmicmail.Mail.svg", "644"],
     ["resources/icons/hicolor/symbolic/apps/icon-symbolic.svg", "usr/share/icons/hicolor/symbolic/apps/app.cosmicmail.Mail-symbolic.svg", "644"],
+    # Adds the apt repository, so updates arrive with apt. Files under /etc are conffiles.
+    ["target/pkg/cosmicmail.sources", "etc/apt/sources.list.d/cosmicmail.sources", "644"],
 ]
 
 [package.metadata.generate-rpm]
@@ -42,6 +44,8 @@ assets = [
     { source = "resources/icons/hicolor/scalable/apps/icon.svg", dest = "/usr/share/icons/hicolor/scalable/apps/app.cosmicmail.Mail.svg", mode = "644" },
     { source = "resources/icons/hicolor/symbolic/apps/icon-symbolic.svg", dest = "/usr/share/icons/hicolor/symbolic/apps/app.cosmicmail.Mail-symbolic.svg", mode = "644" },
     { source = "LICENSE", dest = "/usr/share/licenses/cosmicmail/LICENSE", mode = "644", doc = true },
+    # Adds the dnf repository, so updates arrive with dnf.
+    { source = "packaging/cosmicmail.repo", dest = "/etc/yum.repos.d/cosmicmail.repo", mode = "644", config = "noreplace" },
 ]
 
 [package.metadata.generate-rpm.requires]

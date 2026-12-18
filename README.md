@@ -51,6 +51,29 @@ sudo zypper install ./cosmicmail-*.rpm     # openSUSE
 Each release lists the files' checksums in `SHA256SUMS`. CosmicMail appears in your app launcher
 once it's installed.
 
+### Updates
+
+Installing the `.deb` or `.rpm` also adds CosmicMail's package repository, so new versions arrive
+with your normal updates (`sudo apt update && sudo apt full-upgrade`, or `sudo dnf upgrade`).
+Packages are signed with the key at <https://packages.cosmicmail.app/cosmicmail.asc> (fingerprint
+`1BFD A262 1E66 268C C40B 5897 99E9 2300 A7CC 54AC`).
+
+To add the repository first and install from it instead:
+
+```sh
+# Pop!_OS, Ubuntu and Debian
+sudo curl -fsSLo /etc/apt/sources.list.d/cosmicmail.sources https://packages.cosmicmail.app/cosmicmail.sources
+sudo apt update && sudo apt install cosmicmail
+
+# Fedora
+sudo dnf config-manager addrepo --from-repofile=https://packages.cosmicmail.app/cosmicmail.repo
+sudo dnf install cosmicmail
+
+# openSUSE (the .rpm doesn't add the repository here)
+sudo zypper addrepo https://packages.cosmicmail.app/cosmicmail.repo
+sudo zypper install cosmicmail
+```
+
 ### Build from source
 
 You need a recent Rust toolchain from [rustup](https://rustup.rs) and [just](https://github.com/casey/just).
